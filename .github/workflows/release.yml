@@ -161,8 +161,8 @@ jobs:
       - run: |
           mv tester/app-debug.apk tester/app.apk
           cp .ci/clinora-brief.md tester/briefs/clinora.md
-          pip install -q pillow
-          npm install -g --silent @anthropic-ai/claude-code
+          python3 -m pip install -q pillow || python3 -m pip install -q --break-system-packages pillow
+          if [ -n "$ANTHROPIC_API_KEY" ]; then npm install -g --silent @anthropic-ai/claude-code; fi
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
