@@ -1,1 +1,233 @@
+name: Signed APK
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # keeps the repository under GitHub's artifact storage quota
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete old artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" --jq '.artifacts[]
+            | select((.name | test("^(screens-api|internal-test-build|Clinora-phone-screenshots|clinora-release-with)"))
+                     or (.created_at < (now - 2592000 | todate))) | .id' \
+            | while read -r id; do gh api -X DELETE "repos/$REPO/actions/artifacts/$id" --silent || true; done
 
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '9.4.1'
+
+      - name: Prepare and check keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            [ -n "${!v}" ] || fail "Secret $v is empty. Add it under Settings > Secrets and variables > Actions > Repository secrets."
+          done
+          # remove line breaks accidentally pasted into the secrets
+          for v in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            printf -v "$v" '%s' "$(printf '%s' "${!v}" | tr -d '\r\n')"
+          done
+          export KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+
+          KS="$RUNNER_TEMP/release.jks"
+          # accepts wrapped, CRLF and certutil-style (-----BEGIN...) input
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r' | sed 's/-----[^-]*-----//g' | tr -d '[:space:]' \
+            | base64 -d > "$KS" || fail "KEYSTORE_BASE64 is not valid base64. Encode the .jks file again."
+
+          INFO=$(LC_ALL=C keytool -J-Duser.language=en -list -keystore "$KS" -storepass:env KEYSTORE_PASSWORD 2>&1) \
+            || { echo "$INFO"; fail "Cannot open keystore: wrong KEYSTORE_PASSWORD, or KEYSTORE_BASE64 is not a keystore."; }
+          keytool -list -keystore "$KS" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" > /dev/null \
+            || fail "KEY_ALIAS was not found in the keystore."
+
+          # PKCS12 keystores use the store password for the key
+          if grep -q 'Keystore type: PKCS12' <<< "$INFO"; then KEY_PASSWORD="$KEYSTORE_PASSWORD"; fi
+
+          {
+            echo "KEYSTORE_FILE=$KS"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=$KEY_ALIAS"
+            echo "KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build signed APK
+        run: |
+          gradle :app:assembleRelease :app:bundleRelease --stacktrace
+          VER="${GITHUB_REF_NAME#v}"
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) VER=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts) ;; esac
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/Clinora-$VER-arm64-v8a-android7plus-release.apk"
+          cp app/build/outputs/bundle/release/app-release.aab "dist/Clinora-$VER-arm64-v8a-android7plus-release.aab"
+
+      - name: Verify signature
+        run: |
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$TOOLS/apksigner" verify --print-certs dist/*.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Clinora-release
+          retention-days: 30
+          path: dist/
+          if-no-files-found: error
+
+      - name: Delete keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+  debug-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: '9.4.1' }
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: internal-test-build-do-not-install
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+
+  phones:
+    needs: debug-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.api == 34 && 150 || 75 }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - { api: 24, target: default, experimental: false, profile: pixel_2, emu_build: '7425822' }
+          - { api: 26, target: google_apis, experimental: false, profile: pixel_2 }
+          - { api: 28, target: google_apis, experimental: false, profile: pixel_2 }
+          - { api: 29, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 30, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 31, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 33, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 34, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 35, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: 36, target: google_apis, experimental: false, profile: pixel_6 }
+          - { api: '37.0', target: google_apis_ps16k, experimental: true, profile: pixel_6 }
+    env:
+      ANTHROPIC_API_KEY: ${{ contains(format(',{0},', vars.AI_TEST_APIS || '34'), format(',{0},', matrix.api)) && secrets.ANTHROPIC_API_KEY || '' }}
+      HF_TOKEN: ${{ contains(format(',{0},', vars.AI_TEST_APIS || '34'), format(',{0},', matrix.api)) && secrets.HF_TOKEN || '' }}
+      MODEL_URL: ${{ contains(format(',{0},', vars.AI_TEST_APIS || '34'), format(',{0},', matrix.api)) && secrets.MODEL_URL || '' }}
+      MMPROJ_URL: ${{ contains(format(',{0},', vars.AI_TEST_APIS || '34'), format(',{0},', matrix.api)) && secrets.MMPROJ_URL || '' }}
+      XRAY_URL: ${{ contains(format(',{0},', vars.AI_TEST_APIS || '34'), format(',{0},', matrix.api)) && secrets.XRAY_URL || '' }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / && free -h && nproc
+      - uses: actions/setup-java@v5 # Java 17 avoids the Unsafe/protobuf warnings
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: pierridotite/mobile-agent-testers
+          ref: 9c921cbf3fcb0012d61cb6aa94cc4f94e1714cac
+          path: tester
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with: { name: internal-test-build-do-not-install, path: tester }
+      - run: |
+          mv tester/app-debug.apk tester/app.apk
+          cp .ci/clinora-brief.md tester/briefs/clinora.md
+          pip install -q pillow
+          npm install -g --silent @anthropic-ai/claude-code
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test on emulator
+        id: emu
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: ${{ env.MODEL_URL != '' && '8192M' || '4096M' }}
+          disk-size: ${{ env.MODEL_URL != '' && '12G' || '6G' }}
+          emulator-build: ${{ matrix.emu_build }}
+          emulator-boot-timeout: 1800
+          disable-animations: true
+          force-avd-creation: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back emulated
+          script: bash .ci/phone-test.sh
+      - name: Retry only if the app never started
+        id: retry
+        if: steps.emu.outcome == 'failure' && hashFiles('shots/01-home.png') == ''
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: ${{ env.MODEL_URL != '' && '8192M' || '4096M' }}
+          disk-size: ${{ env.MODEL_URL != '' && '12G' || '6G' }}
+          emulator-build: ${{ matrix.emu_build }}
+          emulator-boot-timeout: 1800
+          disable-animations: true
+          force-avd-creation: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back emulated
+          script: bash .ci/phone-test.sh
+      - name: Report test failure
+        if: steps.emu.outcome == 'failure' && steps.retry.outcome == 'skipped'
+        run: exit 1
+      - name: Report boot failure
+        if: hashFiles('shots/01-home.png') == ''
+        run: |
+          echo "::error::Emulator or app did not start"; exit 1
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: 'screens-api-${{ matrix.api }}'
+          path: shots/
+          retention-days: 3
+          if-no-files-found: warn
+
+  screenshots:
+    needs: phones
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: screens-api-*
+          path: all
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Clinora-phone-screenshots
+          path: all/
+          retention-days: 5
+          if-no-files-found: warn
