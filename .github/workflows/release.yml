@@ -75,9 +75,11 @@ jobs:
 
       - name: Build signed APK
         run: |
-          gradle :app:assembleRelease :app:bundleRelease --stacktrace
-          VER="${GITHUB_REF_NAME#v}"
-          case "$GITHUB_REF" in refs/tags/v*) ;; *) VER=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts) ;; esac
+          case "$GITHUB_REF" in
+            refs/tags/v*) VER="${GITHUB_REF_NAME#v}" ;;
+            *) VER="1.0.0-dev.$GITHUB_RUN_NUMBER" ;;
+          esac
+          VERSION_NAME="$VER" VERSION_CODE="$GITHUB_RUN_NUMBER" gradle :app:assembleRelease :app:bundleRelease --stacktrace
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/Clinora-$VER-arm64-v8a-android7plus-release.apk"
           cp app/build/outputs/bundle/release/app-release.aab "dist/Clinora-$VER-arm64-v8a-android7plus-release.aab"
@@ -231,3 +233,23 @@ jobs:
           path: all/
           retention-days: 5
           if-no-files-found: warn
+
+  # a tagged build (git tag v1.0.1) becomes a GitHub release; installed apps find it
+  release:
+    needs: apk
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: Clinora-release
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for f in *.apk *.aab; do sha256sum "$f" > "$f.sha256"; done
+          gh release create "$GITHUB_REF_NAME" * --repo "$GITHUB_REPOSITORY" --title "Clinora ${GITHUB_REF_NAME#v}" --generate-notes
