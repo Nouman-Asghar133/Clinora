@@ -132,7 +132,11 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) { Updater.check(this@MainActivity, manual = false) } // quiet, at most once a day
         // first start, or folder not connected: ask for it straight away
-        LaunchedEffect(Unit) { if (files == null) pick.launch(null) }
+        LaunchedEffect(Unit) {
+            // automated tests (debug builds only) can keep the picker from covering the app
+            val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            if (files == null && !(debuggable && intent.getBooleanExtra("ci_no_picker", false))) pick.launch(null)
+        }
 
         LaunchedEffect(files?.map { it.uri }) {
             scan = null
