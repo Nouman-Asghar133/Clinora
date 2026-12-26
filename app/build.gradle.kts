@@ -9,8 +9,9 @@ android {
         applicationId = "com.clinora.app"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes the release version; the update check compares it with the newest GitHub release
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("VERSION_NAME") ?: "1.0.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
@@ -34,6 +35,7 @@ android {
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     buildFeatures { compose = true }
+    sourceSets { getByName("main") { assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets")) } }
 }
 dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
@@ -45,3 +47,11 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.12.0")
     implementation("androidx.documentfile:documentfile:1.1.0")
 }
+
+// package the repository's LICENSE so the About screen works offline
+val copyLicense by tasks.registering(Copy::class) {
+    from(rootProject.projectDir) { include("LICENSE", "LICENSE.txt", "LICENSE.md"); rename { "license.txt" } }
+    into(layout.buildDirectory.dir("generated/licenseAssets"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+tasks.configureEach { if (name != "copyLicense" && name != "clean") dependsOn(copyLicense) }

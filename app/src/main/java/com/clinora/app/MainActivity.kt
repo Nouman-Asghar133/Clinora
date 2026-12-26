@@ -1,6 +1,9 @@
 package com.clinora.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -99,6 +102,7 @@ class MainActivity : ComponentActivity() {
         val attached = remember { mutableStateListOf<Attachment>() }
         var menu by remember { mutableStateOf(false) }
         var report by remember { mutableStateOf<Turn?>(null) }
+        var about by remember { mutableStateOf(false) }
         var pendingQ by remember { mutableStateOf<String?>(null) }
         var live by remember { mutableStateOf("") }
         val dots by produceState("") { var i = 0; while (true) { value = ".".repeat(i++ % 4); delay(400) } }
@@ -120,6 +124,13 @@ class MainActivity : ComponentActivity() {
                 folder = uri
             }
         }
+        val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Updater.install(this@MainActivity) }
+        fun install() {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                notify.launch(Manifest.permission.POST_NOTIFICATIONS) // lets Clinora offer "Relaunch" after the update
+            else Updater.install(this@MainActivity)
+        }
+        LaunchedEffect(Unit) { Updater.check(this@MainActivity, manual = false) } // quiet, at most once a day
         // first start, or folder not connected: ask for it straight away
         LaunchedEffect(Unit) { if (files == null) pick.launch(null) }
 
@@ -229,6 +240,8 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(72.dp))
                     }
+                    TextButton({ about = true; scope.launch { drawer.close() } },
+                        Modifier.align(Alignment.BottomStart).padding(16.dp)) { Text("About") }
                     ExtendedFloatingActionButton({ open(System.currentTimeMillis().toString()) },
                         Modifier.align(Alignment.BottomEnd).padding(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
@@ -253,6 +266,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        UpdateBanner(onInstall = { install() })
         Column(Modifier.fillMaxSize().padding(12.dp)) {
         Card(Modifier.fillMaxWidth().padding(bottom = 8.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -381,6 +395,7 @@ class MainActivity : ComponentActivity() {
         }
         }
 
+        if (about) AboutDialog(this@MainActivity, { about = false }, { install() })
         renaming?.let { id ->
             AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Rename chat") },
                 text = { OutlinedTextField(renameText, { renameText = it.take(60) }, singleLine = true) },
