@@ -35,7 +35,6 @@ android {
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
     buildFeatures { compose = true }
-    sourceSets { getByName("main") { assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets")) } }
 }
 dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
@@ -48,10 +47,28 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.1.0")
 }
 
-// package the repository's LICENSE so the About screen works offline
-val copyLicense by tasks.registering(Copy::class) {
-    from(rootProject.projectDir) { include("LICENSE", "LICENSE.txt", "LICENSE.md"); rename { "license.txt" } }
-    into(layout.buildDirectory.dir("generated/licenseAssets"))
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+/** Copies the repository's LICENSE into the app's assets so the About screen works offline. */
+abstract class CopyLicense : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val candidates: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copyLicenseFile() {
+        val out = outputDir.get().asFile.apply { mkdirs() }
+        candidates.files.firstOrNull { it.isFile }?.copyTo(File(out, "license.txt"), overwrite = true)
+    }
 }
-tasks.configureEach { if (name != "copyLicense" && name != "clean") dependsOn(copyLicense) }
+
+// Variant API: the generated folder is registered together with the task that produces it
+androidComponents {
+    onVariants { variant ->
+        val copyLicense = tasks.register<CopyLicense>("copy${variant.name.replaceFirstChar { it.uppercase() }}License") {
+            candidates.from(rootProject.files("LICENSE", "LICENSE.txt", "LICENSE.md"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(copyLicense, CopyLicense::outputDir)
+    }
+}
