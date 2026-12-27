@@ -49,32 +49,45 @@ has() { dump && grep -q "text=\"$1" /tmp/ui.xml; }
 tap() { dump || return 1; set -- $(python3 .ci/tap.py "$1"); [ $# -eq 2 ] && adb shell input tap "$1" "$2"; }
 resumed() { adb shell dumpsys activity activities | grep -i resumed; }
 picker_open() { resumed | grep -qi documentsui; }
-# the extra is honoured by debug builds only; it keeps the folder picker from covering the app
+# --ez ci_skip_gate true (debug builds only) opens the chat screen without a model folder
 launch_app() { adb shell am force-stop com.clinora.app; adb shell am start -W -n com.clinora.app/.MainActivity "$@" >/dev/null; sleep 5; }
-wait_home() { for _ in $(seq "$1"); do has "Device RAM" && return 0; sleep 5; done; return 1; }
+wait_text() { for _ in $(seq "$2"); do has "$1" && return 0; sleep 5; done; return 1; }
+# the app reopens the picker by itself a few times, so keep pressing Back until it stays closed
+close_picker() {
+  local idle=0
+  for _ in $(seq 24); do
+    if picker_open; then adb shell input keyevent KEYCODE_BACK; idle=0; sleep 3
+    else idle=$((idle+1)); [ $idle -ge 2 ] && return 0; sleep 4; fi
+  done
+  return 1
+}
 
 smoke() {
-  # 1. normal start without the folder picker in the way
-  launch_app --ez ci_no_picker true
-  if wait_home 48; then :; elif resumed | grep -q com.clinora.app; then
+  # 1. chat screen (reached with the test flag)
+  launch_app --ez ci_skip_gate true
+  if wait_text "Ask Clinora" 48; then :; elif resumed | grep -q com.clinora.app; then
     echo "::notice::App is in front but its text could not be read"
-  else fail "Home screen never appeared"; shot 01-home; return 1; fi
-  shot 01-home
-  # 2. menu, attachment menu, new chat (photographed; a missed tap only gives a warning)
-  tap "Menu"; sleep 2
-  has "Unload model" || echo "::warning::menu text not found"
+  else fail "Chat screen never appeared"; shot 01-chat; return 1; fi
+  shot 01-chat
+  # 2. two-line menu: New chat on top, Unload/Load model centred below it
+  for _ in 1 2 3; do tap "Menu"; sleep 2; has "New chat" && break; done
+  has "New chat" || { fail "Menu did not open"; shot 02-menu-failed; return 1; }
+  has "Load model" || has "Unload model" || echo "::warning::model button text not found"
   shot 02-menu
+  tap "New chat"; sleep 2; shot 03-new-chat
+  tap "+"; sleep 2
+  has "Camera" || echo "::warning::attachment menu text not found"
+  shot 04-attach-menu
   adb shell input keyevent KEYCODE_BACK; sleep 1
-  tap "+"; sleep 2; shot 03-attach-menu
-  adb shell input keyevent KEYCODE_BACK; sleep 1
-  tap "Menu"; sleep 2; tap "New chat"; sleep 2; shot 04-new-chat
-  # 3. first start: the app opens the model folder picker by itself
+  # 3. normal start: no model folder, so the app opens the folder picker by itself
   launch_app
   for _ in $(seq 12); do picker_open && break; sleep 3; done
+  picker_open || { fail "The folder picker did not open by itself"; shot 05-no-picker; return 1; }
   shot 05-folder-picker-auto
-  picker_open || echo "::warning::the folder picker did not open by itself"
-  adb shell input keyevent KEYCODE_BACK; sleep 3
-  wait_home 24 || { resumed | grep -q com.clinora.app || { fail "App did not come back after the folder picker"; return 1; }; }
+  close_picker || { fail "Could not close the folder picker"; return 1; }
+  # after the picker is dismissed the app shows its set-up screen, never the chat
+  wait_text "Choose your model folder" 12 || { fail "App did not come back after the folder picker"; return 1; }
+  shot 06-setup-screen
   return 0
 }
 smoke || { snap failure || true; dump && cp /tmp/ui.xml shots/failure-ui.xml; }
