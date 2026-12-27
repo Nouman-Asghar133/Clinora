@@ -23,6 +23,8 @@ adb shell svc power stayon true
 adb shell settings put system screen_off_timeout 1800000
 adb shell wm dismiss-keyguard
 adb install -r tester/app.apk || { sleep 30; adb install -r tester/app.apk; } || { fail "Could not install the app"; exit 1; }
+# marker for the workflow: emulator booted and the app is installed (a screenshot name is not a safe signal)
+echo "api $API" > shots/started.txt
 
 # --- helpers
 HAVE_PIL=1
@@ -50,7 +52,18 @@ tap() { dump || return 1; set -- $(python3 .ci/tap.py "$1"); [ $# -eq 2 ] && adb
 resumed() { adb shell dumpsys activity activities | grep -i resumed; }
 picker_open() { resumed | grep -qi documentsui; }
 # --ez ci_skip_gate true (debug builds only) opens the chat screen without a model folder
-launch_app() { adb shell am force-stop com.clinora.app; adb shell am start -W -n com.clinora.app/.MainActivity "$@" >/dev/null; sleep 5; }
+# start the app and wait until Clinora (or the folder picker it opens) is in front; retry up to 3 times
+launch_app() {
+  for _ in 1 2 3; do
+    adb shell am force-stop com.clinora.app
+    adb shell am start -W -n com.clinora.app/.MainActivity "$@" >/dev/null 2>&1
+    for _ in $(seq 10); do
+      resumed | grep -qE "com.clinora.app|documentsui" && { sleep 3; return 0; }
+      sleep 3
+    done
+  done
+  return 1
+}
 wait_text() { for _ in $(seq "$2"); do has "$1" && return 0; sleep 5; done; return 1; }
 # the app reopens the picker by itself a few times, so keep pressing Back until it stays closed
 close_picker() {
@@ -64,7 +77,7 @@ close_picker() {
 
 smoke() {
   # 1. chat screen (reached with the test flag)
-  launch_app --ez ci_skip_gate true
+  launch_app --ez ci_skip_gate true || { fail "App did not come to the foreground"; shot 01-chat; return 1; }
   if wait_text "Ask Clinora" 48; then :; elif resumed | grep -q com.clinora.app; then
     echo "::notice::App is in front but its text could not be read"
   else fail "Chat screen never appeared"; shot 01-chat; return 1; fi
@@ -80,7 +93,7 @@ smoke() {
   shot 04-attach-menu
   adb shell input keyevent KEYCODE_BACK; sleep 1
   # 3. normal start: no model folder, so the app opens the folder picker by itself
-  launch_app
+  launch_app || { fail "App did not come to the foreground"; return 1; }
   for _ in $(seq 12); do picker_open && break; sleep 3; done
   picker_open || { fail "The folder picker did not open by itself"; shot 05-no-picker; return 1; }
   shot 05-folder-picker-auto
