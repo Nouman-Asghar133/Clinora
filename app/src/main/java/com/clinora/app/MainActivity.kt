@@ -1,6 +1,7 @@
 package com.clinora.app
 
 import android.Manifest
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -9,20 +10,29 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
@@ -30,15 +40,20 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.*
 
 private val Red = Color(0xFFC62828)
+private val Cream = Color(0xFFFAF9F5)
+private val Ink = Color(0xFF2B2B28)
+private val Muted = Color(0xFF75736B)
+private val Line = Color(0xFFE0DED6)
+private val UserBubble = Color(0xFFEDEBE3)
 
 @Composable
 private fun ClinoraTheme(content: @Composable () -> Unit) = MaterialTheme(
     colorScheme = lightColorScheme(
         primary = Color(0xFF00695C), onPrimary = Color.White,
         primaryContainer = Color(0xFFB2DFDB), onPrimaryContainer = Color(0xFF00201C),
-        surfaceVariant = Color(0xFFE6F0EF), background = Color(0xFFF6FAFA), surface = Color.White,
+        surfaceVariant = Color(0xFFE6F0EF), background = Cream, surface = Color.White,
     ),
-) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content) }
+) { Surface(Modifier.fillMaxSize(), color = Cream, content = content) }
 
 private class Found(val file: DocumentFile, val kind: Kind, val problem: String?)
 
@@ -62,7 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // screenshots stay blocked in release; debug builds allow them for CI tests
-        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent { ClinoraTheme { Screen() } }
     }
 
@@ -83,10 +98,11 @@ class MainActivity : ComponentActivity() {
         return walk(dir).filter { it.name.orEmpty().lowercase().endsWith(".gguf") }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Screen() {
         val prefs = remember { getPreferences(MODE_PRIVATE) }
+        // debug builds only: lets automated tests open the chat screen without a model folder
+        val ciSkip = remember { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra("ci_skip_gate", false) }
         var folder by remember { mutableStateOf(prefs.getString("folder", null)?.let(Uri::parse)) }
         var loaded by remember { mutableStateOf<String?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -105,6 +121,8 @@ class MainActivity : ComponentActivity() {
         var about by remember { mutableStateOf(false) }
         var pendingQ by remember { mutableStateOf<String?>(null) }
         var live by remember { mutableStateOf("") }
+        var attempts by remember { mutableStateOf(0) }
+        var pickerOpen by remember { mutableStateOf(false) }
         val dots by produceState("") { var i = 0; while (true) { value = ".".repeat(i++ % 4); delay(400) } }
         val listState = rememberLazyListState()
         LaunchedEffect(chat.size, pendingQ, live.length / 30) {
@@ -118,11 +136,17 @@ class MainActivity : ComponentActivity() {
         var scan by remember { mutableStateOf<List<Found>?>(null) }
         var autoTried by remember(folder) { mutableStateOf(false) }
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            pickerOpen = false
             if (uri != null) {
                 contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 prefs.edit().putString("folder", uri.toString()).apply()
                 folder = uri
             }
+        }
+        fun launchPicker() {
+            attempts++
+            pickerOpen = true
+            runCatching { pick.launch(null) }.onFailure { pickerOpen = false; error = "No file manager found on this phone." }
         }
         val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { Updater.install(this@MainActivity) }
         fun install() {
@@ -131,12 +155,6 @@ class MainActivity : ComponentActivity() {
             else Updater.install(this@MainActivity)
         }
         LaunchedEffect(Unit) { Updater.check(this@MainActivity, manual = false) } // quiet, at most once a day
-        // first start, or folder not connected: ask for it straight away
-        LaunchedEffect(Unit) {
-            // automated tests (debug builds only) can keep the picker from covering the app
-            val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-            if (files == null && !(debuggable && intent.getBooleanExtra("ci_no_picker", false))) pick.launch(null)
-        }
 
         LaunchedEffect(files?.map { it.uri }) {
             scan = null
@@ -210,193 +228,224 @@ class MainActivity : ComponentActivity() {
             scope.launch { drawer.close() }
         }
         val models = scan?.filter { it.kind == Kind.MODEL }.orEmpty()
+        val usable = models.firstOrNull { it.problem == null }
         val projector = scan?.firstOrNull { it.kind == Kind.MMPROJ && it.problem == null }
+        val checking = files != null && scan == null
+        val ready = ciSkip || (usable != null && projector != null)
 
-        // exactly one usable model and a valid mmproj: load without asking
+        // no valid folder yet: open the picker by itself, a few times, until one works
+        LaunchedEffect(ready) { if (ready) attempts = 0 }
+        LaunchedEffect(ready, checking, pickerOpen, attempts, folder) {
+            if (!ready && !checking && !pickerOpen && attempts < 3) {
+                delay(if (attempts == 0) 300 else 1200)
+                launchPicker()
+            }
+        }
+        // one usable model and a valid mmproj: load without asking
         LaunchedEffect(scan) {
-            val ok = models.filter { it.problem == null }
-            if (loaded == null && !busy && !autoTried && ok.size == 1 && projector != null) { autoTried = true; load(ok[0], projector) }
+            if (loaded == null && !busy && !autoTried && usable != null && projector != null) { autoTried = true; load(usable, projector) }
         }
 
-        ModalNavigationDrawer(drawerState = drawer, drawerContent = {
-            ModalDrawerSheet {
-                Box(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().padding(16.dp)) {
-                        OutlinedButton({ unload(); scope.launch { drawer.close() } }, Modifier.fillMaxWidth(),
-                            enabled = loaded != null && !busy) { Text("Unload model") }
-                        Spacer(Modifier.height(16.dp))
-                        Text("Chat history", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        val list = remember(chatsVersion, drawer.currentValue, chat.size) { History.list(this@MainActivity) }
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(list) { (id, title) ->
-                                Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { open(id) }.padding(vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Text(title, Modifier.weight(1f), maxLines = 1,
-                                        fontWeight = if (id == chatId) FontWeight.Bold else FontWeight.Normal)
-                                    TextButton({ renaming = id; renameText = title }, enabled = !busy) { Text("Rename") }
-                                    TextButton({
-                                        History.delete(this@MainActivity, id)
-                                        chatsVersion++
-                                        if (id == chatId) open(System.currentTimeMillis().toString())
-                                    }, enabled = !busy) { Text("Delete") }
-                                }
+        fun send() {
+            val q = text.ifBlank { "Describe the attachment." }
+            val images = attached.flatMap { it.images }
+            val picked = attached.toList()
+            var n = 0
+            val manifest = picked.joinToString("\n") { a ->
+                if (a.images.isEmpty()) "- ${a.name} (text)"
+                else "- ${a.name} (image ${n + 1}-${n + a.images.size})".also { n += a.images.size }
+            }
+            val docs = (if (picked.size > 1) "Attached files:\n$manifest\nAnalyze all files together as one case and give one combined answer.\n\n" else "") +
+                picked.filter { it.text.isNotEmpty() }.joinToString("\n\n") { "${it.name}:\n${it.text}" }
+            val past = chat.toList()
+            busy = true; error = null; pendingQ = q; live = ""; working = true
+            job = scope.launch {
+                try {
+                    val answer = withContext(native) {
+                        Assistant.answer(this@MainActivity, past, q, docs, images, { live = it }) { status = it }
+                    }
+                    if (answer.isEmpty()) error = "No answer. Try a shorter question."
+                    else {
+                        chat += Turn(q, answer, images)
+                        History.save(this@MainActivity, chatId, chat)
+                        text = ""; attached.clear()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    error = "Failed: ${e.message}. Images need the mmproj file in the model folder."
+                } finally {
+                    withContext(NonCancellable + native) { Engine.releaseVision() }
+                    busy = false; status = ""; pendingQ = null; live = ""; working = false
+                }
+            }
+        }
+
+        if (!ready) {
+            // ---- model folder not connected yet: no chat screen
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                if (checking) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Checking models…", color = Muted)
+                } else {
+                    Box(Modifier.size(72.dp).clip(RoundedCornerShape(18.dp)).background(Color(0xFF0E7C86))) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val c = center; val r = size.minDimension * 0.27f; val w = size.minDimension * 0.17f
+                            drawLine(Color.White, Offset(c.x - r, c.y), Offset(c.x + r, c.y), w, StrokeCap.Round)
+                            drawLine(Color.White, Offset(c.x, c.y - r), Offset(c.x, c.y + r), w, StrokeCap.Round)
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Choose your model folder", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Select the folder that holds the MedGemma 2 4B model (4-bit) and its mmproj file (8-bit).",
+                        color = Muted, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(12.dp))
+                    if (ram < MIN_RAM_GB) Text("This device has $ram GB RAM. Clinora needs at least $MIN_RAM_GB GB.", color = Red, textAlign = TextAlign.Center)
+                    if (files == null && folder != null) Text("Model folder missing or moved. Choose it again.", color = Red, textAlign = TextAlign.Center)
+                    val found = scan.orEmpty()
+                    if (files != null && found.isEmpty()) Text("No .gguf model found in this folder.", color = Red, textAlign = TextAlign.Center)
+                    models.forEach { m -> m.problem?.let { Text("${m.file.name}: $it", color = Red, textAlign = TextAlign.Center) } }
+                    if (usable != null && projector == null) Text("Put the 8-bit mmproj .gguf in the same folder.", color = Red, textAlign = TextAlign.Center)
+                    found.filter { it.kind != Kind.MODEL && it.problem != null }.forEach {
+                        Text("${it.file.name}: ${it.problem}", color = Red, textAlign = TextAlign.Center)
+                    }
+                    error?.let { Text(it, color = Red, textAlign = TextAlign.Center) }
+                    Spacer(Modifier.height(16.dp))
+                    Button({ attempts = 0; launchPicker() }, enabled = !pickerOpen,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7C86))) { Text("Choose folder") }
+                }
+            }
+        } else ModalNavigationDrawer(drawerState = drawer, drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = Cream) {
+                Column(Modifier.fillMaxSize().padding(16.dp)) {
+                    Button({ open(System.currentTimeMillis().toString()) }, Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7C86))) { Text("New chat") }
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        if (loaded != null) OutlinedButton({ unload(); scope.launch { drawer.close() } }, enabled = !busy) { Text("Unload model") }
+                        else OutlinedButton({ if (usable != null && projector != null) load(usable, projector); scope.launch { drawer.close() } },
+                            enabled = !busy && usable != null && projector != null) { Text("Load model") }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Chat history", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Ink)
+                    val list = remember(chatsVersion, drawer.currentValue, chat.size) { History.list(this@MainActivity) }
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(list) { (id, title) ->
+                            Row(Modifier.fillMaxWidth().clickable(enabled = !busy) { open(id) }.padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(title, Modifier.weight(1f), maxLines = 1,
+                                    fontWeight = if (id == chatId) FontWeight.Bold else FontWeight.Normal)
+                                TextButton({ renaming = id; renameText = title }, enabled = !busy) { Text("Rename") }
+                                TextButton({
+                                    History.delete(this@MainActivity, id)
+                                    chatsVersion++
+                                    if (id == chatId) open(System.currentTimeMillis().toString())
+                                }, enabled = !busy) { Text("Delete") }
                             }
                         }
-                        Spacer(Modifier.height(72.dp))
                     }
-                    TextButton({ about = true; scope.launch { drawer.close() } },
-                        Modifier.align(Alignment.BottomStart).padding(16.dp)) { Text("About") }
-                    ExtendedFloatingActionButton({ open(System.currentTimeMillis().toString()) },
-                        Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                        containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
-                        Text("New chat")
+                    Row {
+                        TextButton({ about = true; scope.launch { drawer.close() } }) { Text("About") }
+                        TextButton({ attempts = 0; launchPicker(); scope.launch { drawer.close() } }, enabled = !busy) { Text("Change model folder") }
                     }
                 }
             }
         }) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary) {
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ scope.launch { drawer.open() } }, Modifier.semantics { contentDescription = "Menu" }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { // two-line menu icon
-                        repeat(2) { Box(Modifier.width(22.dp).height(2.5.dp).background(Color.White)) }
-                    }
-                }
-                Column(Modifier.padding(start = 8.dp)) {
-                    Text("Clinora", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary)
-                    Text("Offline clinical assistant", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimary)
-                }
-            }
-        }
-        UpdateBanner(onInstall = { install() })
-        Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Card(Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(Modifier.padding(12.dp)) {
-            Text("Device RAM: $ram GB. Clinora needs at least $MIN_RAM_GB GB.", style = MaterialTheme.typography.bodySmall)
-            if (ram < MIN_RAM_GB) Text("This device has $ram GB RAM. Clinora needs at least $MIN_RAM_GB GB.", color = Red, fontWeight = FontWeight.Medium)
-            Button({ pick.launch(null) }, enabled = !busy) { Text("Model folder") }
-            if (files == null) Text("Model folder missing or moved. Choose it again.", color = Red)
-            else if (loaded == null) {
-                val found = scan
-                if (found == null) Text("Checking models…", style = MaterialTheme.typography.bodySmall)
-                else if (found.isEmpty()) Text("No .gguf model found in this folder.", color = Red)
-                else {
-                    models.forEach { m ->
-                        OutlinedButton({ load(m, projector!!) }, enabled = !busy && m.problem == null && projector != null) {
-                            Text("${m.file.name} · 4-bit")
+            Column(Modifier.fillMaxSize().background(Cream).safeDrawingPadding().imePadding()) {
+                Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ scope.launch { drawer.open() } }, Modifier.semantics { contentDescription = "Menu" }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { // two-line menu icon
+                            repeat(2) { Box(Modifier.width(22.dp).height(2.5.dp).background(Ink)) }
                         }
-                        m.problem?.let { Text(it, color = Red, style = MaterialTheme.typography.bodySmall) }
                     }
-                    if (models.any { it.problem == null } && projector == null)
-                        Text("Put the 8-bit mmproj .gguf in the same folder.", color = Red, style = MaterialTheme.typography.bodySmall)
-                    found.filter { it.kind != Kind.MODEL && it.problem != null }.forEach {
-                        Text("${it.file.name}: ${it.problem}", color = Red, style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.padding(start = 6.dp)) {
+                        Text("Clinora", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text(if (loaded != null) "MedGemma 2 4B · ready" else if (busy) "Loading model…" else "Model not loaded",
+                            fontSize = 12.sp, color = Muted)
                     }
                 }
-            } else Text("Loaded: $loaded (4-bit) + mmproj (8-bit)")
-            error?.let { Text(it, color = Red, fontWeight = FontWeight.Medium) }
-        }
-        }
-            LazyColumn(Modifier.weight(1f), state = listState) {
-                items(chat) { t ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Surface(Modifier.align(Alignment.End).widthIn(max = 320.dp), shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer) { Text(t.question, Modifier.padding(12.dp)) }
-                        Spacer(Modifier.height(6.dp))
-                        Surface(Modifier.align(Alignment.Start), shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text(t.answer)
-                                TextButton({ report = t; savePdf.launch("clinora-report.pdf") }) { Text("Download PDF") }
+                UpdateBanner(onInstall = { install() })
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    items(chat) { t ->
+                        Column(Modifier.fillMaxWidth()) {
+                            Surface(Modifier.align(Alignment.End).widthIn(max = 300.dp), shape = RoundedCornerShape(20.dp), color = UserBubble) {
+                                Text(t.question, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Ink)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(t.answer, color = Ink, lineHeight = 22.sp)
+                            TextButton({ report = t; savePdf.launch("clinora-report.pdf") }) { Text("Download PDF", fontSize = 13.sp) }
+                        }
+                    }
+                    pendingQ?.let { pq ->
+                        item {
+                            Column(Modifier.fillMaxWidth()) {
+                                Surface(Modifier.align(Alignment.End).widthIn(max = 300.dp), shape = RoundedCornerShape(20.dp), color = UserBubble) {
+                                    Text(pq, Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = Ink)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                if (live.isNotEmpty()) Text(live, color = Ink, lineHeight = 22.sp)
+                                Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("${status.ifEmpty { "Analyzing" }}$dots", fontSize = 13.sp, color = Muted)
+                                }
                             }
                         }
                     }
                 }
-                pendingQ?.let { pq ->
-                    item {
-                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Surface(Modifier.align(Alignment.End).widthIn(max = 320.dp), shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer) { Text(pq, Modifier.padding(12.dp)) }
-                            Spacer(Modifier.height(6.dp))
-                            Surface(Modifier.align(Alignment.Start), shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant) {
-                                Column(Modifier.padding(12.dp)) {
-                                    if (live.isNotEmpty()) Text(live)
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("${status.ifEmpty { "Analyzing" }}$dots", style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    error?.let { Text(it, color = Red, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp)) }
+                    if (status.isNotEmpty()) TextButton({ Engine.stop(); job?.cancel(); status = "Stopping after this part" }) { Text("Stop") }
+                    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = Color.White,
+                        shadowElevation = 2.dp, border = BorderStroke(1.dp, Line)) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            attached.forEach { a -> InputChip(false, { if (!busy) attached.remove(a) }, { Text("${a.name}  ✕") }) }
+                            TextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Ask Clinora…", color = Muted) },
+                                maxLines = 6, colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent))
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box {
+                                    Box(Modifier.size(36.dp).clip(CircleShape).border(1.dp, Line, CircleShape)
+                                        .clickable(enabled = !busy) { menu = true }, contentAlignment = Alignment.Center) {
+                                        Text("+", fontSize = 22.sp, color = Ink)
+                                    }
+                                    DropdownMenu(menu, { menu = false }) {
+                                        DropdownMenuItem({ Text("Camera") }, {
+                                            menu = false
+                                            runCatching { camera.launch(shotUri) }.onFailure { error = "No camera app found." }
+                                        })
+                                        DropdownMenuItem({ Text("Image or document") }, {
+                                            menu = false
+                                            browse.launch(arrayOf("image/*", "application/pdf", "text/*",
+                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                                        })
+                                    }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                IconButton({ send() }, Modifier.size(38.dp).semantics { contentDescription = "Send" },
+                                    enabled = loaded != null && !busy && (text.isNotBlank() || attached.isNotEmpty()),
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color(0xFF0E7C86), contentColor = Color.White,
+                                        disabledContainerColor = Color(0xFFD9D7CF), disabledContentColor = Color.White)) {
+                                    Canvas(Modifier.size(20.dp)) { // upward arrow
+                                        val w = size.width; val s = 2.6.dp.toPx()
+                                        drawLine(Color.White, Offset(w / 2, w * 0.86f), Offset(w / 2, w * 0.14f), s, StrokeCap.Round)
+                                        drawLine(Color.White, Offset(w / 2, w * 0.14f), Offset(w * 0.2f, w * 0.46f), s, StrokeCap.Round)
+                                        drawLine(Color.White, Offset(w / 2, w * 0.14f), Offset(w * 0.8f, w * 0.46f), s, StrokeCap.Round)
                                     }
                                 }
                             }
                         }
                     }
+                    Text("Decision support only. A clinician must verify every answer.", fontSize = 11.sp, color = Muted,
+                        modifier = Modifier.padding(top = 6.dp).align(Alignment.CenterHorizontally))
                 }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            attached.forEach { a -> InputChip(false, { if (!busy) attached.remove(a) }, { Text("${a.name}  ✕") }) }
-            if (status.isNotEmpty()) Row {
-                Text(status, Modifier.weight(1f))
-                TextButton({ Engine.stop(); job?.cancel(); status = "Stopping after this part" }) { Text("Stop") }
-            }
-            Row {
-                Box {
-                    TextButton({ menu = true }, enabled = !busy) { Text("+", style = MaterialTheme.typography.headlineMedium) }
-                    DropdownMenu(menu, { menu = false }) {
-                        DropdownMenuItem({ Text("Camera") }, {
-                            menu = false
-                            runCatching { camera.launch(shotUri) }.onFailure { error = "No camera app found." }
-                        })
-                        DropdownMenuItem({ Text("Image or document") }, {
-                            menu = false
-                            browse.launch(arrayOf("image/*", "application/pdf", "text/*",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
-                        })
-                    }
-                }
-                OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text("Ask a clinical question") },
-                    shape = RoundedCornerShape(24.dp))
-                Button({
-                    val q = text.ifBlank { "Describe the attachment." }
-                    val images = attached.flatMap { it.images }
-                    val picked = attached.toList()
-                    var n = 0
-                    val manifest = picked.joinToString("\n") { a ->
-                        if (a.images.isEmpty()) "- ${a.name} (text)"
-                        else "- ${a.name} (image ${n + 1}-${n + a.images.size})".also { n += a.images.size }
-                    }
-                    val docs = (if (picked.size > 1) "Attached files:\n$manifest\nAnalyze all files together as one case and give one combined answer.\n\n" else "") +
-                        picked.filter { it.text.isNotEmpty() }.joinToString("\n\n") { "${it.name}:\n${it.text}" }
-                    val past = chat.toList()
-                    busy = true; error = null; pendingQ = q; live = ""; working = true
-                    job = scope.launch {
-                        try {
-                            val answer = withContext(native) {
-                                Assistant.answer(this@MainActivity, past, q, docs, images, { live = it }) { status = it }
-                            }
-                            if (answer.isEmpty()) error = "No answer. Try a shorter question."
-                            else {
-                                chat += Turn(q, answer, images)
-                                History.save(this@MainActivity, chatId, chat)
-                                text = ""; attached.clear()
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            error = "Failed: ${e.message}. Images need the mmproj file in the model folder."
-                        } finally {
-                            withContext(NonCancellable + native) { Engine.releaseVision() }
-                            busy = false; status = ""; pendingQ = null; live = ""; working = false
-                        }
-                    }
-                }, enabled = loaded != null && !busy && (text.isNotBlank() || attached.isNotEmpty())) { Text("Send") }
-            }
-            Text("Decision support only. A clinician must verify every answer.", style = MaterialTheme.typography.bodySmall)
-        }
-        }
         }
 
         if (about) AboutDialog(this@MainActivity, { about = false }, { install() })
