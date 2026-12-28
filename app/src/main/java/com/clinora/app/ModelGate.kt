@@ -6,13 +6,14 @@ import android.os.Build
 import java.io.DataInputStream
 import java.io.InputStream
 
-const val UNSUPPORTED = "Only MedGemma 2 4B (Gemma 4) with a 4-bit main model and an 8-bit mmproj is supported."
+const val UNSUPPORTED = "Only MedGemma 2 4B (Gemma 4), including your own fine-tuned versions, with a 4-bit main model and an 8-bit mmproj is supported."
 const val MIN_RAM_GB = 8
 
 enum class Kind { MODEL, MMPROJ, OTHER }
 
 /** problem == null means the file is usable. */
-class Verdict(val kind: Kind, val problem: String?)
+/** dim: the model's embedding size, or the mmproj's projection size; used to pair the two files. */
+class Verdict(val kind: Kind, val problem: String?, val dim: Long? = null)
 
 object ModelGate {
     // ggml tensor types: Q4_0, Q4_1, Q4_K, IQ4_NL, IQ4_XS are 4-bit; Q8_0 is 8-bit
@@ -37,16 +38,18 @@ object ModelGate {
             // vision encoder: most 2-D weights must be Q8_0
             val w = gguf.types.filter { it.dims >= 2 }.map { it.type }
             val ok = w.isNotEmpty() && w.count { it == Q8_0 } * 2 > w.size
-            return Verdict(Kind.MMPROJ, if (ok) null else "The mmproj must be 8-bit (Q8_0).")
+            return Verdict(Kind.MMPROJ, if (ok) null else "The mmproj must be 8-bit (Q8_0).", gguf.meta["clip.vision.projection_dim"] as? Long)
         }
-        val names = listOf("general.name", "general.basename", "general.base_model.0.name")
-            .mapNotNull { gguf.meta[it] as? String }.joinToString(" ").lowercase()
+        if (gguf.meta["general.type"] == "adapter")
+            return Verdict(Kind.OTHER, "This is a LoRA adapter. Merge it into the model and export one .gguf first.")
         val ffn = gguf.types.filter { it.name.endsWith("ffn_gate.weight") || it.name.endsWith("ffn_up.weight") }.map { it.type }
-        val ok = arch == "gemma4" && gguf.meta["gemma4.block_count"] == 42L && "medgemma" in names && ffn.isNotEmpty()
+        // Identified by structure, not by name: a self-trained model keeps the MedGemma 2 4B layout (Gemma 4, 42 layers)
+        val ok = arch == "gemma4" && gguf.meta["gemma4.block_count"] == 42L && ffn.isNotEmpty()
         if (!ok) return Verdict(Kind.OTHER, UNSUPPORTED)
-        if (ramGb < MIN_RAM_GB) return Verdict(Kind.MODEL, "This device has $ramGb GB RAM. Clinora needs at least $MIN_RAM_GB GB.")
-        if (ffn.count { it in FOUR_BIT } * 2 <= ffn.size) return Verdict(Kind.MODEL, "The main model must be 4-bit.")
-        return Verdict(Kind.MODEL, null)
+        val dim = gguf.meta["gemma4.embedding_length"] as? Long
+        if (ramGb < MIN_RAM_GB) return Verdict(Kind.MODEL, "This device has $ramGb GB RAM. Clinora needs at least $MIN_RAM_GB GB.", dim)
+        if (ffn.count { it in FOUR_BIT } * 2 <= ffn.size) return Verdict(Kind.MODEL, "The main model must be 4-bit.", dim)
+        return Verdict(Kind.MODEL, null, dim)
     }
 
     private class Tensor(val name: String, val dims: Int, val type: Int)

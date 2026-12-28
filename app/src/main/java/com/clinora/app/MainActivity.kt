@@ -55,7 +55,7 @@ private fun ClinoraTheme(content: @Composable () -> Unit) = MaterialTheme(
     ),
 ) { Surface(Modifier.fillMaxSize(), color = Cream, content = content) }
 
-private class Found(val file: DocumentFile, val kind: Kind, val problem: String?)
+private class Found(val file: DocumentFile, val kind: Kind, val problem: String?, val dim: Long?)
 
 class MainActivity : ComponentActivity() {
     private var resumes by mutableStateOf(0)
@@ -163,7 +163,7 @@ class MainActivity : ComponentActivity() {
                     list.map { f ->
                         val v = runCatching { contentResolver.openInputStream(f.uri)!!.use { ModelGate.check(it, ram) } }
                             .getOrDefault(Verdict(Kind.OTHER, UNSUPPORTED))
-                        Found(f, v.kind, v.problem)
+                        Found(f, v.kind, v.problem, v.dim)
                     }
                 }
             }
@@ -229,7 +229,9 @@ class MainActivity : ComponentActivity() {
         }
         val models = scan?.filter { it.kind == Kind.MODEL }.orEmpty()
         val usable = models.firstOrNull { it.problem == null }
-        val projector = scan?.firstOrNull { it.kind == Kind.MMPROJ && it.problem == null }
+        // prefer the mmproj whose size matches the model; otherwise any valid one
+        val projectors = scan?.filter { it.kind == Kind.MMPROJ && it.problem == null }.orEmpty()
+        val projector = projectors.firstOrNull { usable?.dim != null && it.dim == usable.dim } ?: projectors.firstOrNull()
         val checking = files != null && scan == null
         val ready = ciSkip || (usable != null && projector != null)
 
