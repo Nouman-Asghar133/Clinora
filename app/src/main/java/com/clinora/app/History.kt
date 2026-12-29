@@ -46,13 +46,13 @@ object History {
     }
 
     private fun clean(s: String) =
-        s.replace(Regex("<\\|[^>\\s]{1,20}>|<[^<>\\s|]{1,20}\\|>|<(start_of_turn|end_of_turn|__media__)>|\u0001"), "")
+        s.replace(Regex("<\\|[^>\\s]{1,20}>|<[^<>\\s|]{1,20}\\|>|<(start_of_turn|end_of_turn|start_of_image|end_of_image|__media__)>|\u0001"), "")
 
     fun prompt(past: List<Turn>, question: String, docs: String, images: Int, radiologyRule: Boolean): String {
-        // Gemma 4 turns; the empty thought channel keeps thinking off
-        fun user(s: String) = "<|turn>user\n$s<turn|>\n<|turn>model\n<|channel>thought\n<channel|>"
+        // Gemma 3 turns (MedGemma 1)
+        fun user(s: String) = "<start_of_turn>user\n$s<end_of_turn>\n<start_of_turn>model\n"
         val old = past.takeLast(2).joinToString("") {
-            "<|turn>user\n${clean(it.question).take(1000)}<turn|>\n<|turn>model\n${clean(it.answer).take(1500)}<turn|>\n"
+            "<start_of_turn>user\n${clean(it.question).take(1000)}<end_of_turn>\n<start_of_turn>model\n${clean(it.answer).take(1500)}<end_of_turn>\n"
         }
         val rule = if (!radiologyRule) "" else
             "\nWrite a radiology report with exactly these headings: Findings: and Impression:.\n"

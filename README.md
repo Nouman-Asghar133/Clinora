@@ -1,6 +1,6 @@
 # Clinora for Android
 
-Offline MedGemma 2 4B (E4B, Gemma 4) assistant: 4-bit main model + 8-bit mmproj in one folder, minimum 8 GB RAM. Status: 0.1 core, not yet compiled or device-tested.
+Offline MedGemma 1 4B (Gemma 3) assistant: 4-bit main model + 8-bit mmproj in one folder, minimum 8 GB RAM. Status: 0.1 core, not yet compiled or device-tested.
 
 | Files | Minimum RAM | Action if not met |
 |---|---|---|

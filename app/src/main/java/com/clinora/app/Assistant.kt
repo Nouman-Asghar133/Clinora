@@ -7,7 +7,7 @@ import kotlinx.coroutines.ensureActive
 /** Handles any number of images and any length of text by working in parts that fit the model. */
 object Assistant {
     private const val PART = 5000 // characters per pass
-    private const val BATCH = 3   // images per pass
+    private const val BATCH = 4   // images per pass
 
     private fun run(c: Context, prompt: String, images: List<String>, onText: ((String) -> Unit)? = null): String {
         val px = images.map { Attachments.rgb(c, it) }

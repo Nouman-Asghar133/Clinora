@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(clinora C CXX)
+# the emulator test also runs this code, and an unoptimised build would be far too slow
+set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

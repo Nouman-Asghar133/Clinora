@@ -93,7 +93,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ggufFiles(folder: Uri?): List<DocumentFile>? {
-        val dir = folder?.let { DocumentFile.fromTreeUri(this, it) }
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val dir = when {
+            folder == null -> null
+            folder.scheme == "file" -> if (debuggable) DocumentFile.fromFile(File(folder.path!!)) else null // test hook, debug builds only
+            else -> DocumentFile.fromTreeUri(this, folder)
+        }
         if (dir == null || !dir.canRead()) return null
         return walk(dir).filter { it.name.orEmpty().lowercase().endsWith(".gguf") }
     }
@@ -102,8 +107,10 @@ class MainActivity : ComponentActivity() {
     private fun Screen() {
         val prefs = remember { getPreferences(MODE_PRIVATE) }
         // debug builds only: lets automated tests open the chat screen without a model folder
-        val ciSkip = remember { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 && intent.getBooleanExtra("ci_skip_gate", false) }
-        var folder by remember { mutableStateOf(prefs.getString("folder", null)?.let(Uri::parse)) }
+        val debuggable = remember { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
+        val ciSkip = remember { debuggable && intent.getBooleanExtra("ci_skip_gate", false) }
+        val ciDir = remember { if (debuggable) intent.getStringExtra("ci_model_dir") else null } // test folder inside the app's own storage
+        var folder by remember { mutableStateOf(ciDir?.let { Uri.fromFile(File(it)) } ?: prefs.getString("folder", null)?.let(Uri::parse)) }
         var loaded by remember { mutableStateOf<String?>(null) }
         var error by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
@@ -185,6 +192,9 @@ class MainActivity : ComponentActivity() {
             busy = false
         }
         val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { attach(it) }
+        LaunchedEffect(Unit) { // debug builds only: attach test files given as paths
+            if (debuggable) intent.getStringExtra("ci_attach")?.split(",")?.filter { it.isNotBlank() }?.map { Uri.fromFile(File(it)) }?.let { attach(it) }
+        }
         val shot = remember { File(cacheDir, "camera").apply { mkdirs() }.resolve("shot.jpg") }
         val shotUri = remember { FileProvider.getUriForFile(this, "$packageName.files", shot) }
         val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -302,7 +312,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(16.dp))
                     Text("Choose your model folder", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                     Spacer(Modifier.height(8.dp))
-                    Text("Select the folder that holds the MedGemma 2 4B model (4-bit) and its mmproj file (8-bit).",
+                    Text("Select the folder that holds the MedGemma 1 4B model (4-bit) and its mmproj file (8-bit).",
                         color = Muted, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(12.dp))
                     if (ram < MIN_RAM_GB) Text("This device has $ram GB RAM. Clinora needs at least $MIN_RAM_GB GB.", color = Red, textAlign = TextAlign.Center)
@@ -365,7 +375,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Column(Modifier.padding(start = 6.dp)) {
                         Text("Clinora", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Text(if (loaded != null) "MedGemma 2 4B · ready" else if (busy) "Loading model…" else "Model not loaded",
+                        Text(if (loaded != null) "MedGemma 1 4B · ready" else if (busy) "Loading model…" else "Model not loaded",
                             fontSize = 12.sp, color = Muted)
                     }
                 }

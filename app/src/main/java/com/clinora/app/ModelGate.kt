@@ -6,7 +6,7 @@ import android.os.Build
 import java.io.DataInputStream
 import java.io.InputStream
 
-const val UNSUPPORTED = "Only MedGemma 2 4B (Gemma 4), including your own fine-tuned versions, with a 4-bit main model and an 8-bit mmproj is supported."
+const val UNSUPPORTED = "Only MedGemma 1 4B (Gemma 3) with a 4-bit main model and an 8-bit mmproj is supported."
 const val MIN_RAM_GB = 8
 
 enum class Kind { MODEL, MMPROJ, OTHER }
@@ -43,10 +43,15 @@ object ModelGate {
         if (gguf.meta["general.type"] == "adapter")
             return Verdict(Kind.OTHER, "This is a LoRA adapter. Merge it into the model and export one .gguf first.")
         val ffn = gguf.types.filter { it.name.endsWith("ffn_gate.weight") || it.name.endsWith("ffn_up.weight") }.map { it.type }
-        // Identified by structure, not by name: a self-trained model keeps the MedGemma 2 4B layout (Gemma 4, 42 layers)
-        val ok = arch == "gemma4" && gguf.meta["gemma4.block_count"] == 42L && ffn.isNotEmpty()
+        if (arch == "gemma4") return Verdict(Kind.OTHER, "MedGemma 2 is not supported. Use MedGemma 1 4B (Gemma 3).")
+        // every descriptive text field of the file (name, base model, source ...)
+        val text = gguf.meta.filterKeys { it.startsWith("general.") }.values.filterIsInstance<String>().joinToString(" ").lowercase()
+        if (Regex("medgemma[-_ ]*(v|version)?[-_ ]*1\\.5").containsMatchIn(text))
+            return Verdict(Kind.OTHER, "MedGemma 1.5 is not supported. Use MedGemma 1 4B.")
+        val ok = arch == "gemma3" && gguf.meta["gemma3.block_count"] == 34L && gguf.meta["gemma3.embedding_length"] == 2560L &&
+            "medgemma" in text && ffn.isNotEmpty()
         if (!ok) return Verdict(Kind.OTHER, UNSUPPORTED)
-        val dim = gguf.meta["gemma4.embedding_length"] as? Long
+        val dim = gguf.meta["gemma3.embedding_length"] as? Long
         if (ramGb < MIN_RAM_GB) return Verdict(Kind.MODEL, "This device has $ramGb GB RAM. Clinora needs at least $MIN_RAM_GB GB.", dim)
         if (ffn.count { it in FOUR_BIT } * 2 <= ffn.size) return Verdict(Kind.MODEL, "The main model must be 4-bit.", dim)
         return Verdict(Kind.MODEL, null, dim)

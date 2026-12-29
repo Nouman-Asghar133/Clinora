@@ -75,7 +75,6 @@ static bool feed(const std::string &prompt, const std::vector<mtmd_bitmap *> &im
         if (mmprojPath.empty()) return false;
         auto vp = mtmd_context_params_default();
         vp.use_gpu = false;
-        vp.image_max_tokens = 560; // more detail per image than the default
         vision = mtmd_init_from_file(mmprojPath.c_str(), model, vp);
         if (!vision) return false;
     }
