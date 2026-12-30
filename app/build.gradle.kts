@@ -35,7 +35,8 @@ android {
         }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
-    buildFeatures { compose = true }
+    // resValues: the update check reads the repository name that CI puts into a string resource
+    buildFeatures { compose = true; resValues = true }
 }
 dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
