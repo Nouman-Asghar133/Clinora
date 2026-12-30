@@ -103,7 +103,40 @@ smoke() {
   shot 06-setup-screen
   return 0
 }
+# Attach one file of every format and read what the app made of each (debug builds log it as "ClinoraCI").
+format_test() {
+  [ -d "${FORMATS_DIR:-}" ] || { echo "::notice::no format test files"; return 0; }
+  local f list="" log=shots/formats-log.txt
+  adb shell mkdir -p /data/local/tmp/fmt; adb shell "run-as com.clinora.app mkdir -p files/ci/formats"
+  for f in "$FORMATS_DIR"/*; do adb push "$f" /data/local/tmp/fmt/ >/dev/null; list="$list,/data/data/com.clinora.app/files/ci/formats/$(basename "$f")"; done
+  adb shell "run-as com.clinora.app sh -c 'cp /data/local/tmp/fmt/* files/ci/formats/'"; adb shell rm -rf /data/local/tmp/fmt
+  adb logcat -c
+  launch_app --ez ci_skip_gate true --es ci_attach "${list#,}" || { fail "App did not start for the format test"; return 1; }
+  for _ in $(seq 48); do adb logcat -d -v raw -s ClinoraCI | grep -q "^done" && break; sleep 5; done
+  adb logcat -d -v raw -s ClinoraCI > "$log"
+  shot 07-all-formats-attached
+  grep -q "^done" "$log" || { fail "The attachments were never finished"; return 1; }
+  local bad=0
+  has_img()  { grep -qE "^attached $1 images=[1-9]" "$log" || { fail "$1: no picture was made"; bad=1; }; }
+  has_text() { grep -qE "^attached $1 images=[0-9]+ text=[1-9]" "$log" || { fail "$1: no text was read"; bad=1; }; }
+  present() { [ -f "$FORMATS_DIR/$1" ]; }
+  for n in xray.jpg xray.png xray.webp xray.bmp xray.gif xray.tif xray.dcm; do present $n && has_img $n; done
+  if present xray.heic; then
+    if [ "$API" -ge 28 ]; then has_img xray.heic; else grep -q "^failed xray.heic" "$log" || { fail "xray.heic: expected a clear refusal on Android 7-8"; bad=1; }; fi
+  fi
+  present doc-text.pdf   && has_text doc-text.pdf
+  present doc-mixed.pdf  && { has_text doc-mixed.pdf; has_img doc-mixed.pdf; }
+  present doc-scan.pdf   && { grep -qE "^attached doc-scan.pdf images=3 " "$log" || { fail "doc-scan.pdf: expected 3 page pictures"; bad=1; }; }
+  present doc-locked.pdf && { grep -q "^failed doc-locked.pdf: password" "$log" || { fail "doc-locked.pdf: the password request did not appear"; bad=1; }; }
+  present note.txt   && has_text note.txt
+  present table.csv  && has_text table.csv
+  present report.docx && { has_text report.docx; has_img report.docx; }
+  grep "^failed" "$log" | grep -vE "doc-locked|xray.heic" && { fail "an attachment failed unexpectedly"; bad=1; }
+  [ $bad = 0 ]
+}
+
 smoke || { snap failure || true; dump && cp /tmp/ui.xml shots/failure-ui.xml; }
+format_test || { snap failure-formats || true; }
 snap 99-final || BLANKS=$((BLANKS+1))
 [ "$BLANKS" = 0 ] || fail "$BLANKS screenshot(s) were blank"
 adb logcat -d -t 1500 > shots/logcat-tail.txt
