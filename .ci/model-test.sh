@@ -77,17 +77,19 @@ close_picker() {
 
 
 PKG=com.clinora.app
+HAVE_XRAY=0
 APPDIR=/data/data/$PKG/files
-# the 4 largest steps can take many minutes on an emulator CPU
-# done when the busy indicator (Analyzing / Writing answer / ...) has appeared and then gone
+# Reading a picture on the emulator's CPU takes minutes. Done = the busy indicator (Analyzing / Writing answer / ...)
+# appeared and then went away. Polls every 30 s, keeps a screenshot every 10 minutes as evidence.
 wait_answer() {
-  local saw=0 idle=0
+  local saw=0 idle=0 i=0
   for _ in $(seq "$1"); do
-    dump
+    i=$((i+1)); dump
     if grep -qE 'text="(Analyzing|Checking image type|Writing answer|Reading part|Images, part)' /tmp/ui.xml; then saw=1; idle=0
     elif [ $saw = 1 ]; then idle=$((idle+1)); fi
     [ $idle -ge 2 ] && return 0
-    sleep 10
+    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; snap "progress-$((i / 2))min" || true; }
+    sleep 30
   done
   return 1
 }
@@ -100,14 +102,22 @@ ask() { # $1 = text without spaces problems (use %s for spaces)
 # --- put the downloaded model files into the app's private storage (debug build, run-as)
 install_models() {
   adb shell mkdir -p /data/local/tmp/clinora
+  # the model folder holds exactly the two model files and nothing else
+  [ "$(ls -A "$MODELS_DIR" | wc -l)" = 2 ] && [ "$(ls "$MODELS_DIR"/*.gguf | wc -l)" = 2 ] || { fail "The model folder must hold exactly two .gguf files"; return 1; }
   for f in "$MODELS_DIR"/*.gguf; do adb push "$f" /data/local/tmp/clinora/ >/dev/null || return 1; done
   adb shell "run-as $PKG mkdir -p files/models files/ci"
   adb shell "run-as $PKG sh -c 'cp /data/local/tmp/clinora/*.gguf files/models/'" || return 1
+  [ "$(adb shell "run-as $PKG ls files/models" | tr -d '\r' | wc -l)" = 2 ] || { fail "The app folder does not hold exactly two files"; return 1; }
   adb shell rm -rf /data/local/tmp/clinora
-  if [ -n "${XRAY_FILE:-}" ] && [ -f "$XRAY_FILE" ]; then
-    adb push "$XRAY_FILE" /data/local/tmp/xray.jpg >/dev/null
-    adb shell "run-as $PKG sh -c 'cp /data/local/tmp/xray.jpg files/ci/xray.jpg'"; adb shell rm -f /data/local/tmp/xray.jpg
-  fi
+  # test radiographs (every .jpg in XRAY_DIR)
+  local n=0 f
+  for f in "${XRAY_DIR:-/nonexistent}"/*.jpg; do
+    [ -f "$f" ] || continue
+    [ $n = 1 ] && break   # one radiograph is enough: every picture costs minutes on a CPU
+    n=$((n+1)); HAVE_XRAY=1
+    adb push "$f" /data/local/tmp/xray$n.jpg >/dev/null
+    adb shell "run-as $PKG sh -c 'cp /data/local/tmp/xray$n.jpg files/ci/xray$n.jpg'"; adb shell rm -f /data/local/tmp/xray$n.jpg
+  done
   adb shell "run-as $PKG sh -c \"printf 'Patient (fictional): 54 years old, cough for three days, no fever.\n' > files/ci/note.txt\""
   adb shell "run-as $PKG ls -l files/models files/ci"
 }
@@ -127,7 +137,9 @@ model_test() {
   has "Download PDF" || { fail "No answer was shown"; shot 04-no-answer; return 1; }
   shot 04-answer
   # 3. restart: chat history is kept and the model reconnects
-  if [ -f "${XRAY_FILE:-/nonexistent}" ]; then ATT="$APPDIR/ci/xray.jpg,$APPDIR/ci/note.txt"; else ATT="$APPDIR/ci/note.txt"; fi
+  ATT="$APPDIR/ci/note.txt"
+  if [ "$HAVE_XRAY" = 1 ]; then for f in $(adb shell "run-as $PKG ls files/ci" | tr -d '\r' | grep '^xray'); do ATT="$APPDIR/ci/$f,$ATT"; done; fi
+  adb logcat -c
   launch_app --es ci_model_dir "$APPDIR/models" --es ci_attach "$ATT" || { fail "App did not restart"; return 1; }
   wait_text "MedGemma 1 4B" 120 || { fail "The model did not reload after a restart"; return 1; }
   tap "Menu"; sleep 2
@@ -135,17 +147,21 @@ model_test() {
   shot 05-history
   adb shell input keyevent KEYCODE_BACK; sleep 1
   # 4. attachments (image and text file) in one question
-  wait_text "note.txt" 12 || echo "::warning::attachment chip not found"
+  # the app logs every attachment it read (debug builds), which is more reliable than finding a chip on a small screen
+  for _ in $(seq 36); do adb logcat -d -v raw -s ClinoraCI | grep -q "^done" && break; sleep 5; done
+  adb logcat -d -v raw -s ClinoraCI > shots/attach-log.txt
+  grep -q "^attached note.txt" shots/attach-log.txt || { fail "note.txt was not attached"; return 1; }
+  if [ "$HAVE_XRAY" = 1 ]; then grep -qE "^attached xray1.jpg images=[1-9]" shots/attach-log.txt || { fail "the radiograph was not attached"; return 1; }; fi
   shot 06-attachments
-  ask "Write%sa%sshort%sreport%sfor%sthe%sattached%sfiles."
+  ask "Write%sa%sshort%sreport%s(under%s100%swords)%sfor%sthe%sattached%sfiles."
   sleep 2; shot 07-report-typed
-  wait_answer 270 || { fail "No report within 45 minutes"; shot 08-no-report; return 1; }
+  wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; return 1; }
   dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of a report"; shot 08-error; return 1; }
   shot 08-report
-  if [ -f "${XRAY_FILE:-/nonexistent}" ]; then
+  if [ "$HAVE_XRAY" = 1 ]; then
     if grep -q "Findings" /tmp/ui.xml && grep -q "Impression" /tmp/ui.xml; then echo "radiology headings present"
     else echo "::warning::the report has no Findings/Impression headings (the model may not have judged the image to be radiology)"; fi
-  else echo "::notice::no XRAY_URL secret: radiology report not tested"; fi
+  else echo "::notice::no test radiographs found: radiology report not tested"; fi
   return 0
 }
 

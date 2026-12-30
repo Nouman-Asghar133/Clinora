@@ -1,13 +1,18 @@
 """Makes one test file per format from the sample radiograph, for the emulator format test.
 Usage: make-test-files.py OUT_DIR"""
-import io, os, sys
+import io, os, sys, tempfile
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from testimage import get_xray
+
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
-src = os.path.join(os.path.dirname(__file__), "test-data", "xray-leg-large.jpg")
-small = os.path.join(os.path.dirname(__file__), "test-data", "xray-leg-small.jpg")
+# a radiograph from the repository, from Wikimedia Commons, or a synthetic one: never a missing file
+src = get_xray(os.path.join(tempfile.mkdtemp(), "source.jpg"))
+small = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-data", "xray-leg-small.jpg")
+if not os.path.exists(small): small = src
 img = Image.open(src).convert("RGB")
 p = lambda n: os.path.join(out, n)
 
