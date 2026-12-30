@@ -229,7 +229,7 @@ jobs:
   model-test:
     needs: debug-apk
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       MEDGEMMA_URL: ${{ secrets.MEDGEMMA1_MODEL_URL || 'https://huggingface.co/unsloth/medgemma-4b-it-GGUF/resolve/main/medgemma-4b-it-Q4_K_M.gguf' }}
       MMPROJ_URL: ${{ secrets.MEDGEMMA1_MMPROJ_URL || 'https://huggingface.co/kelkalot/medgemma-4b-it-GGUF/resolve/main/mmproj-medgemma-4b-it-Q8_0.gguf' }}
@@ -248,31 +248,17 @@ jobs:
       - name: Download the model files
         run: |
           mv tester/app-debug.apk tester/app.apk
-          python3 -m pip install -q pillow gguf || python3 -m pip install -q --break-system-packages pillow gguf
+          python3 -m pip install -q pillow numpy gguf || python3 -m pip install -q --break-system-packages pillow numpy gguf
           mkdir -p "$RUNNER_TEMP/models"
           auth=(); [ -n "$HF_TOKEN" ] && auth=(-H "Authorization: Bearer $HF_TOKEN")
           curl -fL --retry 5 --retry-delay 10 "${auth[@]}" -o "$RUNNER_TEMP/models/medgemma-4b-it-Q4_K_M.gguf" "$MEDGEMMA_URL"
           curl -fL --retry 5 --retry-delay 10 "${auth[@]}" -o "$RUNNER_TEMP/models/mmproj-medgemma-4b-it-Q8_0.gguf" "$MMPROJ_URL"
-          # test radiographs: the ones kept in the repository, plus an optional extra from XRAY_URL
-          mkdir -p "$RUNNER_TEMP/xray"; cp .ci/test-data/*.jpg "$RUNNER_TEMP/xray/" 2>/dev/null || true
-          if [ -n "$XRAY_URL" ]; then curl -fL --retry 3 -o "$RUNNER_TEMP/xray/xray-url.jpg" "$XRAY_URL"; fi
           ls -l "$RUNNER_TEMP/models"
-      - name: Check the files are MedGemma 1 4B (4-bit) and an 8-bit mmproj
-        run: |
-          python3 - <<'PY' || echo "::warning::could not read the model headers"
-          import os, sys
-          from gguf import GGUFReader
-          d = os.environ["RUNNER_TEMP"] + "/models/"
-          def info(name):
-              r = GGUFReader(d + name)
-              f = lambda k: (lambda x: bytes(x.parts[x.data[0]]).decode() if x else None)(r.fields.get(k))
-              kinds = {}
-              for t in r.tensors:
-                  if len(t.shape) >= 2: kinds[t.tensor_type.name] = kinds.get(t.tensor_type.name, 0) + 1
-              return f("general.architecture"), f("general.name"), kinds
-          for n in sorted(os.listdir(d)):
-              print(n, info(n))
-          PY
+          # one test radiograph: the XRAY_URL secret, the file in the repository, a public chest X-ray, or a synthetic picture
+          mkdir -p "$RUNNER_TEMP/xray"
+          python3 .ci/testimage.py "$RUNNER_TEMP/xray/radiograph.jpg"
+      - name: Check the model folder holds only MedGemma 1 4B 4-bit and the 8-bit mmproj
+        run: python3 .ci/check-model-files.py "$RUNNER_TEMP/models"
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
