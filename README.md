@@ -49,3 +49,8 @@ AI testers come from https://github.com/pierridotite/mobile-agent-testers (pinne
 Push a tag such as `git tag v1.0.1 && git push --tags`. The workflow builds the signed APK/AAB and publishes them with `.sha256` files as a GitHub release.
 Installed apps check the latest release (at most once a day on Wi-Fi, or from About > Check for updates), verify the checksum and the signing key, and install only when the user taps Install.
 The LICENSE file in the repository root is packaged into the app for the About screen.
+
+## Supported files
+Pictures: JPEG, PNG, WEBP, BMP, GIF (first frame), HEIC/HEIF (Android 9+), AVIF (Android 12+), TIFF (every page), DICOM (uncompressed or baseline JPEG; up to 8 frames of a series).
+PDF: text pages are read as text; scans, PACS exports and pages with pictures are also shown to the model as images; password-protected files ask for the password.
+Documents: DOCX (text and embedded pictures), TXT, CSV and similar text files. The file's content, not its extension, decides how it is read.

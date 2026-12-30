@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
@@ -15,6 +16,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +33,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -126,6 +130,9 @@ class MainActivity : ComponentActivity() {
         var menu by remember { mutableStateOf(false) }
         var report by remember { mutableStateOf<Turn?>(null) }
         var about by remember { mutableStateOf(false) }
+        var pwFor by remember { mutableStateOf<Uri?>(null) }
+        var pwWrong by remember { mutableStateOf(false) }
+        var pwText by remember { mutableStateOf("") }
         var pendingQ by remember { mutableStateOf<String?>(null) }
         var live by remember { mutableStateOf("") }
         var attempts by remember { mutableStateOf(0) }
@@ -183,12 +190,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun attach(uris: List<Uri>) = scope.launch {
+        fun attach(uris: List<Uri>, password: String? = null) = scope.launch {
             busy = true
             error = null
-            for (u in uris) runCatching { withContext(Dispatchers.IO) { Attachments.read(this@MainActivity, u) } }
-                .onSuccess { attached += it }
-                .onFailure { error = "Could not read a file: ${it.message}" }
+            for (u in uris) {
+                val label = u.lastPathSegment?.substringAfterLast('/') ?: "file"
+                runCatching { withContext(Dispatchers.IO) { Attachments.read(this@MainActivity, u, password) } }
+                    .onSuccess {
+                        attached += it
+                        it.note?.let { n -> error = "${it.name}: $n" }
+                        if (debuggable) Log.i("ClinoraCI", "attached ${it.name} images=${it.images.size} text=${it.text.length}")
+                    }
+                    .onFailure { e ->
+                        if (e is PasswordRequired) { pwFor = u; pwWrong = e.wrong; if (debuggable) Log.w("ClinoraCI", "failed $label: password") }
+                        else { error = "Could not read $label: ${e.message}"; if (debuggable) Log.w("ClinoraCI", "failed $label: ${e.message}") }
+                    }
+            }
+            if (debuggable) Log.i("ClinoraCI", "done")
             busy = false
         }
         val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { attach(it) }
@@ -415,7 +433,16 @@ class MainActivity : ComponentActivity() {
                     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), color = Color.White,
                         shadowElevation = 2.dp, border = BorderStroke(1.dp, Line)) {
                         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            attached.forEach { a -> InputChip(false, { if (!busy) attached.remove(a) }, { Text("${a.name}  ✕") }) }
+                            if (attached.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 2.dp)) {
+                                attached.forEach { a ->
+                                    Surface(Modifier.padding(end = 6.dp), shape = RoundedCornerShape(12.dp), color = UserBubble) {
+                                        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(a.name, fontSize = 13.sp, color = Ink, maxLines = 1, modifier = Modifier.widthIn(max = 200.dp))
+                                            TextButton({ if (!busy) attached.remove(a) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("✕", color = Muted) }
+                                        }
+                                    }
+                                }
+                            }
                             TextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Ask Clinora…", color = Muted) },
                                 maxLines = 6, colors = TextFieldDefaults.colors(
                                     focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
@@ -435,7 +462,7 @@ class MainActivity : ComponentActivity() {
                                         DropdownMenuItem({ Text("Image or document") }, {
                                             menu = false
                                             browse.launch(arrayOf("image/*", "application/pdf", "text/*",
-                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/dicom", "application/octet-stream"))
                                         })
                                     }
                                 }
@@ -460,6 +487,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        pwFor?.let { u ->
+            AlertDialog(onDismissRequest = { pwFor = null; pwText = "" }, title = { Text("Password-protected PDF") },
+                text = {
+                    Column {
+                        if (pwWrong) Text("Wrong password. Try again.", color = Red)
+                        OutlinedTextField(pwText, { pwText = it }, singleLine = true, label = { Text("Password") },
+                            visualTransformation = PasswordVisualTransformation())
+                    }
+                },
+                confirmButton = { TextButton({ val p = pwText; pwText = ""; pwFor = null; attach(listOf(u), p) }) { Text("Open") } },
+                dismissButton = { TextButton({ pwFor = null; pwText = "" }) { Text("Cancel") } })
+        }
         if (about) AboutDialog(this@MainActivity, { about = false }, { install() })
         renaming?.let { id ->
             AlertDialog(onDismissRequest = { renaming = null }, title = { Text("Rename chat") },
