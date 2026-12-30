@@ -161,7 +161,10 @@ jobs:
       - run: |
           mv tester/app-debug.apk tester/app.apk
           cp .ci/clinora-brief.md tester/briefs/clinora.md
-          python3 -m pip install -q pillow || python3 -m pip install -q --break-system-packages pillow
+          pip_install() { python3 -m pip install -q "$@" || python3 -m pip install -q --break-system-packages "$@"; }
+          pip_install pillow fpdf2 pypdf cryptography python-docx pydicom numpy
+          pip_install pillow-heif || echo "::notice::HEIC test file will be skipped"
+          python3 .ci/make-test-files.py "$RUNNER_TEMP/formats"
           if [ -n "$ANTHROPIC_API_KEY" ]; then npm install -g --silent @anthropic-ai/claude-code; fi
       - name: Enable KVM
         run: |
@@ -171,6 +174,8 @@ jobs:
         id: emu
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          FORMATS_DIR: ${{ runner.temp }}/formats
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
@@ -189,6 +194,8 @@ jobs:
         id: retry
         if: steps.emu.outcome == 'failure' && hashFiles('shots/started.txt') == ''
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          FORMATS_DIR: ${{ runner.temp }}/formats
         with:
           api-level: ${{ matrix.api }}
           target: ${{ matrix.target }}
@@ -246,7 +253,9 @@ jobs:
           auth=(); [ -n "$HF_TOKEN" ] && auth=(-H "Authorization: Bearer $HF_TOKEN")
           curl -fL --retry 5 --retry-delay 10 "${auth[@]}" -o "$RUNNER_TEMP/models/medgemma-4b-it-Q4_K_M.gguf" "$MEDGEMMA_URL"
           curl -fL --retry 5 --retry-delay 10 "${auth[@]}" -o "$RUNNER_TEMP/models/mmproj-medgemma-4b-it-Q8_0.gguf" "$MMPROJ_URL"
-          if [ -n "$XRAY_URL" ]; then curl -fL --retry 3 -o "$RUNNER_TEMP/xray.jpg" "$XRAY_URL"; fi
+          # test radiographs: the ones kept in the repository, plus an optional extra from XRAY_URL
+          mkdir -p "$RUNNER_TEMP/xray"; cp .ci/test-data/*.jpg "$RUNNER_TEMP/xray/" 2>/dev/null || true
+          if [ -n "$XRAY_URL" ]; then curl -fL --retry 3 -o "$RUNNER_TEMP/xray/xray-url.jpg" "$XRAY_URL"; fi
           ls -l "$RUNNER_TEMP/models"
       - name: Check the files are MedGemma 1 4B (4-bit) and an 8-bit mmproj
         run: |
@@ -272,7 +281,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MODELS_DIR: ${{ runner.temp }}/models
-          XRAY_FILE: ${{ runner.temp }}/xray.jpg
+          XRAY_DIR: ${{ runner.temp }}/xray
         with:
           api-level: 34
           target: google_apis
