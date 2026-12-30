@@ -42,7 +42,6 @@ sealed interface UpdateState {
  * is being replaced, so the app cannot keep running through its own update.
  */
 object Updater {
-    private const val REPO = "NoumanAsghar3000/Clinora-Android"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var running = false
 
@@ -65,7 +64,7 @@ object Updater {
         if (manual) state = UpdateState.Checking
         scope.launch {
             try {
-                val rel = latest()
+                val rel = latest(app.getString(R.string.update_repo))
                 prefs(app).edit().putLong("last", System.currentTimeMillis()).apply()
                 val mine = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
                 if (!newer(rel.version, mine)) { state = if (manual) UpdateState.UpToDate else UpdateState.Idle; return@launch }
@@ -88,8 +87,8 @@ object Updater {
         setRequestProperty("User-Agent", "Clinora-Android")
     }
 
-    private fun latest(): Release {
-        val json = JSONObject(open("https://api.github.com/repos/$REPO/releases/latest").inputStream.bufferedReader().use { it.readText() })
+    private fun latest(repo: String): Release {
+        val json = JSONObject(open("https://api.github.com/repos/$repo/releases/latest").inputStream.bufferedReader().use { it.readText() })
         val assets = json.getJSONArray("assets")
         val list = List(assets.length()) { assets.getJSONObject(it) }
         val apk = list.first { it.getString("name").endsWith(".apk") && "arm64-v8a" in it.getString("name") }

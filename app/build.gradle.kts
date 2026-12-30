@@ -10,6 +10,7 @@ android {
         minSdk = 24
         targetSdk = 37
         // CI passes the release version; the update check compares it with the newest GitHub release
+        resValue("string", "update_repo", System.getenv("GITHUB_REPOSITORY") ?: "NoumanAsghar3000/Clinora")
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = System.getenv("VERSION_NAME") ?: "1.0.0"
         ndk { abiFilters += "arm64-v8a" }
