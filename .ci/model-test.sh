@@ -81,14 +81,16 @@ HAVE_XRAY=0
 APPDIR=/data/data/$PKG/files
 # Reading a picture on the emulator's CPU takes minutes. Done = the busy indicator (Analyzing / Writing answer / ...)
 # appeared and then went away. Polls every 30 s, keeps a screenshot every 10 minutes as evidence.
-wait_answer() {
+wait_answer() { # $1 = polls of 30 s; $2 = 1 when no earlier answer is on screen (a quick answer can be missed otherwise)
   local saw=0 idle=0 i=0
   for _ in $(seq "$1"); do
     i=$((i+1)); dump
+    if [ "${2:-0}" = 1 ] && grep -q 'text="Download PDF' /tmp/ui.xml; then return 0; fi
     if grep -qE 'text="(Analyzing|Checking image type|Writing answer|Reading part|Images, part)' /tmp/ui.xml; then saw=1; idle=0
     elif [ $saw = 1 ]; then idle=$((idle+1)); fi
     [ $idle -ge 2 ] && return 0
-    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; snap "progress-$((i / 2))min" || true; }
+    if [ $saw = 0 ] && [ $i -ge 10 ]; then echo "::error::The app never showed the busy indicator: the question was probably not sent"; return 1; fi
+    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; adb logcat -d -s ClinoraNative | tail -3; snap "progress-$((i / 2))min" || true; }
     sleep 30
   done
   return 1
@@ -125,14 +127,16 @@ install_models() {
 model_test() {
   install_models || { fail "Could not copy the model files into the app"; return 1; }
   # 1. connect the folder (test hook) and wait until the model is loaded
-  launch_app --es ci_model_dir "$APPDIR/models" || { fail "App did not come to the foreground"; return 1; }
+  adb logcat -c
+  launch_app --es ci_model_dir "$APPDIR/models" --ei ci_max_new 160 || { fail "App did not come to the foreground"; return 1; }
   wait_text "MedGemma 1 4B" 120 || { fail "The model was not loaded. The gate or the loader refused the files"; shot 01-model-not-loaded; dump && cp /tmp/ui.xml shots/failure-ui.xml; return 1; }
   shot 01-model-connected
   # 2. text question
   ask "Define%shypertension%sin%sone%ssentence."
   sleep 2; shot 02-question-typed
-  sleep 30; shot 03-analyzing
-  wait_answer 180 || { fail "No answer within 30 minutes"; shot 04-no-answer; return 1; }
+  wait_text "Define hypertension" 12 || { fail "The question was not sent (no message bubble appeared)"; shot 03-not-sent; return 1; }
+  sleep 20; shot 03-analyzing
+  wait_answer 80 1 || { fail "No answer within 40 minutes"; shot 04-no-answer; return 1; }
   dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of an answer"; shot 04-error; return 1; }
   has "Download PDF" || { fail "No answer was shown"; shot 04-no-answer; return 1; }
   shot 04-answer
@@ -140,7 +144,7 @@ model_test() {
   ATT="$APPDIR/ci/note.txt"
   if [ "$HAVE_XRAY" = 1 ]; then for f in $(adb shell "run-as $PKG ls files/ci" | tr -d '\r' | grep '^xray'); do ATT="$APPDIR/ci/$f,$ATT"; done; fi
   adb logcat -c
-  launch_app --es ci_model_dir "$APPDIR/models" --es ci_attach "$ATT" || { fail "App did not restart"; return 1; }
+  launch_app --es ci_model_dir "$APPDIR/models" --ei ci_max_new 200 --es ci_attach "$ATT" || { fail "App did not restart"; return 1; }
   wait_text "MedGemma 1 4B" 120 || { fail "The model did not reload after a restart"; return 1; }
   tap "Menu"; sleep 2
   has "Define" && echo "history entry found" || echo "::warning::chat history entry not found in the menu"
@@ -155,6 +159,7 @@ model_test() {
   shot 06-attachments
   ask "Write%sa%sshort%sreport%s(under%s100%swords)%sfor%sthe%sattached%sfiles."
   sleep 2; shot 07-report-typed
+  wait_text "Write a short report" 12 || { fail "The report request was not sent (no message bubble appeared)"; shot 08-not-sent; return 1; }
   wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; return 1; }
   dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of a report"; shot 08-error; return 1; }
   shot 08-report
@@ -170,6 +175,7 @@ model_test || { snap failure || true; dump && cp /tmp/ui.xml shots/failure-ui.xm
 snap 99-final || BLANKS=$((BLANKS+1))
 [ "$BLANKS" = 0 ] || fail "$BLANKS screenshot(s) were blank"
 adb logcat -d -t 3000 > shots/logcat-tail.txt
+adb logcat -d -s ClinoraNative > shots/native-log.txt; echo "--- native log (speed of the model on this emulator)"; tail -25 shots/native-log.txt
 if adb logcat -d -b crash | grep -q "Process: com.clinora.app"; then
   fail "Clinora crashed"; adb logcat -d -b crash > shots/failure-crash.txt
 fi
