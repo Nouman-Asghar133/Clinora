@@ -1,6 +1,9 @@
 #include <jni.h>
 #include <unistd.h>
+#include <android/log.h>
 #include <atomic>
+#include <chrono>
+#include <cstring>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -15,8 +18,11 @@ static std::string mmprojPath;
 static int N_CTX = 4096;
 static const int RESERVE = 1024; // minimum room kept for the answer
 static std::atomic<bool> stopped{false};
+static int maxNew = 1 << 30; // debug builds can limit the answer length in tests
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ClinoraNative", __VA_ARGS__)
 
 extern "C" JNIEXPORT void JNICALL Java_com_clinora_app_Engine_stop(JNIEnv *, jobject) { stopped = true; }
+extern "C" JNIEXPORT void JNICALL Java_com_clinora_app_Engine_setMaxNew(JNIEnv *, jobject, jint n) { maxNew = n; }
 
 // length of the text that ends on a complete UTF-8 character
 static size_t utf8_len(const std::string &s) {
@@ -111,17 +117,28 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_clinora_app_Engine_generate(
         llama_memory_clear(llama_get_memory(ctx), true);
         stopped = false;
         llama_pos n_past = 0;
-        if (feed(prompt, images, n_past)) {
+        auto t0 = std::chrono::steady_clock::now();
+        auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+        bool fed = feed(prompt, images, n_past);
+        LOGI("prompt %s: %d tokens, %.0f s (%zu image(s))", fed ? "processed" : "FAILED", (int) n_past, secs(), images.size());
+        if (fed) {
             const llama_vocab *v = llama_model_get_vocab(model);
-            int i = 0;
+            int i = 0, gen = 0;
+            const char *why = "context full";
+            t0 = std::chrono::steady_clock::now();
             llama_sampler *s = llama_sampler_chain_init(llama_sampler_chain_default_params());
             llama_sampler_chain_add(s, llama_sampler_init_greedy());
             while (!stopped && n_past < N_CTX) {
+                if (gen >= maxNew) { why = "token limit (test)"; break; }
                 llama_token id = llama_sampler_sample(s, ctx, -1);
-                if (llama_vocab_is_eog(v, id)) break;
+                const char *txt = llama_vocab_get_text(v, id);
+                // end of the model's turn; checked by text too, in case a file does not mark it as an end token
+                if (llama_vocab_is_eog(v, id) || (txt && (!strcmp(txt, "<end_of_turn>") || !strcmp(txt, "<start_of_turn>") || !strcmp(txt, "<eos>")))) { why = "end of answer"; break; }
                 char buf[256];
                 int len = llama_token_to_piece(v, id, buf, sizeof(buf), 0, false);
                 if (len > 0) out.append(buf, len);
+                gen++;
+                if (gen % 16 == 0) LOGI("generated %d tokens in %.0f s", gen, secs());
                 if (onText && (i++ % 3) == 0) { // live text for the screen
                     size_t k = utf8_len(out);
                     jbyteArray part = env->NewByteArray(k);
@@ -133,8 +150,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_clinora_app_Engine_generate(
                 llama_batch b = llama_batch_get_one(&id, 1);
                 llama_pos pos = n_past++;
                 b.pos = &pos;
-                if (llama_decode(ctx, b) != 0) break;
+                if (llama_decode(ctx, b) != 0) { why = "decode error"; break; }
             }
+            if (stopped) why = "stopped by the user";
+            LOGI("answer finished: %d tokens in %.0f s, reason: %s", gen, secs(), why);
             if (n_past >= N_CTX) out += "\n[Stopped: the model's memory is full]";
             llama_sampler_free(s);
         }

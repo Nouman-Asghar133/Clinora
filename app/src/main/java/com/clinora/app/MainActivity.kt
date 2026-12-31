@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
                 notify.launch(Manifest.permission.POST_NOTIFICATIONS) // lets Clinora offer "Relaunch" after the update
             else Updater.install(this@MainActivity)
         }
+        LaunchedEffect(Unit) { if (debuggable) intent.getIntExtra("ci_max_new", 0).takeIf { it > 0 }?.let { Engine.setMaxNew(it) } }
         LaunchedEffect(Unit) { Updater.check(this@MainActivity, manual = false) } // quiet, at most once a day
 
         LaunchedEffect(files?.map { it.uri }) {
