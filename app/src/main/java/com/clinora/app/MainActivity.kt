@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
         var pwFor by remember { mutableStateOf<Uri?>(null) }
         var pwWrong by remember { mutableStateOf(false) }
         var pwText by remember { mutableStateOf("") }
+        var attachedOnce by remember { mutableStateOf(false) }
+        var ciSent by remember { mutableStateOf(false) }
         var pendingQ by remember { mutableStateOf<String?>(null) }
         var live by remember { mutableStateOf("") }
         var attempts by remember { mutableStateOf(0) }
@@ -208,6 +210,7 @@ class MainActivity : ComponentActivity() {
                     }
             }
             if (debuggable) Log.i("ClinoraCI", "done")
+            attachedOnce = true
             busy = false
         }
         val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { attach(it) }
@@ -308,6 +311,19 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     withContext(NonCancellable + native) { Engine.releaseVision() }
                     busy = false; status = ""; pendingQ = null; live = ""; working = false
+                }
+            }
+        }
+
+        // debug builds only: a test can hand the app a question (base64, so no shell quoting) and have it sent
+        // once the model is loaded and the test files are attached
+        LaunchedEffect(loaded, busy, attachedOnce) {
+            if (debuggable && !ciSent && loaded != null && !busy) {
+                val b64 = intent.getStringExtra("ci_prompt_b64")
+                if (b64 != null && (intent.getStringExtra("ci_attach") == null || attachedOnce)) {
+                    ciSent = true
+                    text = String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
+                    send()
                 }
             }
         }
