@@ -126,6 +126,7 @@ install_models() {
 }
 
 model_test() {
+  echo "model-test.sh version 27 (report request sent by the app, not typed)"
   install_models || { fail "Could not copy the model files into the app"; return 1; }
   # 1. connect the folder (test hook) and wait until the model is loaded
   adb logcat -c
@@ -146,7 +147,8 @@ model_test() {
   ATT="$APPDIR/ci/note.txt"
   if [ "$HAVE_XRAY" = 1 ]; then for f in $(adb shell "run-as $PKG ls files/ci" | tr -d '\r' | grep '^xray'); do ATT="$APPDIR/ci/$f,$ATT"; done; fi
   adb logcat -c
-  launch_app --es ci_model_dir "$APPDIR/models" --ei ci_max_new 200 --es ci_attach "$ATT" || { fail "App did not restart"; return 1; }
+  PROMPT=$(printf '%s' "Write a short report for the attached files in under 100 words." | base64 | tr -d '\n')
+  launch_app --es ci_model_dir "$APPDIR/models" --ei ci_max_new 200 --es ci_attach "$ATT" --es ci_prompt_b64 "$PROMPT" || { fail "App did not restart"; return 1; }
   wait_text "MedGemma 1 4B" 120 || { fail "The model did not reload after a restart"; return 1; }
   tap "Menu"; sleep 2
   has "Define" && echo "history entry found" || echo "::warning::chat history entry not found in the menu"
@@ -159,9 +161,9 @@ model_test() {
   grep -q "^attached note.txt" shots/attach-log.txt || { fail "note.txt was not attached"; return 1; }
   if [ "$HAVE_XRAY" = 1 ]; then grep -qE "^attached xray1.jpg images=[1-9]" shots/attach-log.txt || { fail "the radiograph was not attached"; return 1; }; fi
   shot 06-attachments
-  ask "Write%sa%sshort%sreport%sfor%sthe%sattached%sfiles%sin%sunder%s100%swords."
-  sleep 2; shot 07-report-typed
-  wait_text "Write a short report" 12 || { fail "The report request was not sent (no message bubble appeared)"; shot 08-not-sent; return 1; }
+  # the app sends the report request itself (debug hook): nothing is typed, so no shell quoting can break it
+  wait_text "Write a short report" 36 || { fail "The app did not send the report request (no message bubble appeared)"; shot 08-not-sent; return 1; }
+  shot 07-report-sent
   wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; return 1; }
   dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of a report"; shot 08-error; return 1; }
   shot 08-report
