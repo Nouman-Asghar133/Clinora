@@ -95,7 +95,8 @@ wait_answer() { # $1 = polls of 30 s; $2 = 1 when no earlier answer is on screen
   done
   return 1
 }
-ask() { # $1 = text without spaces problems (use %s for spaces)
+ask() { # $1 = the text, spaces written as %s; the phone shell chokes on ( ) & ; | < > $ quotes
+  case "$1" in *[\(\)\&\;\|\<\>\$\`\'\"\\]*) fail "The test text has a character the phone shell cannot take: $1"; return 1;; esac
   tap "Ask Clinora"; sleep 1
   adb shell input text "$1"; sleep 1
   tap "Send"
@@ -137,6 +138,7 @@ model_test() {
   wait_text "Define hypertension" 12 || { fail "The question was not sent (no message bubble appeared)"; shot 03-not-sent; return 1; }
   sleep 20; shot 03-analyzing
   wait_answer 80 1 || { fail "No answer within 40 minutes"; shot 04-no-answer; return 1; }
+  adb logcat -d -s ClinoraNative > shots/native-log-question1.txt; echo "--- native log of the first answer"; tail -8 shots/native-log-question1.txt
   dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of an answer"; shot 04-error; return 1; }
   has "Download PDF" || { fail "No answer was shown"; shot 04-no-answer; return 1; }
   shot 04-answer
@@ -157,7 +159,7 @@ model_test() {
   grep -q "^attached note.txt" shots/attach-log.txt || { fail "note.txt was not attached"; return 1; }
   if [ "$HAVE_XRAY" = 1 ]; then grep -qE "^attached xray1.jpg images=[1-9]" shots/attach-log.txt || { fail "the radiograph was not attached"; return 1; }; fi
   shot 06-attachments
-  ask "Write%sa%sshort%sreport%s(under%s100%swords)%sfor%sthe%sattached%sfiles."
+  ask "Write%sa%sshort%sreport%sfor%sthe%sattached%sfiles%sin%sunder%s100%swords."
   sleep 2; shot 07-report-typed
   wait_text "Write a short report" 12 || { fail "The report request was not sent (no message bubble appeared)"; shot 08-not-sent; return 1; }
   wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; return 1; }
