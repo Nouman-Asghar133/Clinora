@@ -4,7 +4,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
-#include <thread>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -49,9 +48,16 @@ extern "C" JNIEXPORT void JNICALL Java_com_clinora_app_Engine_releaseVision(JNIE
 
 extern "C" JNIEXPORT void JNICALL Java_com_clinora_app_Engine_unload(JNIEnv *, jobject) { release(); }
 
+// llama.cpp and ggml write to the Android log, so a slow step can be seen in the test output
+static void forward_log(enum ggml_log_level level, const char *text, void *) {
+    int prio = level == GGML_LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR : level == GGML_LOG_LEVEL_WARN ? ANDROID_LOG_WARN : ANDROID_LOG_INFO;
+    __android_log_write(prio, "ClinoraLlama", text);
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_clinora_app_Engine_load(JNIEnv *env, jobject, jint fd, jstring mmproj, jint size) {
     release();
     N_CTX = size;
+    llama_log_set(forward_log, nullptr);
     llama_backend_init();
     FILE *f = fdopen(dup(fd), "rb");
     if (!f) return JNI_FALSE;
@@ -60,9 +66,6 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_clinora_app_Engine_load(JNIEnv *e
     if (!model) return JNI_FALSE;
     auto p = llama_context_default_params();
     p.n_ctx = N_CTX; p.n_batch = N_CTX;
-    // on a 4-core machine (such as the test emulator) leave one core to the system so the screen stays responsive
-    unsigned hc = std::thread::hardware_concurrency();
-    if (hc > 0 && hc <= 4) { p.n_threads = p.n_threads_batch = hc > 1 ? hc - 1 : 1; }
     ctx = llama_init_from_model(model, p);
     const char *path = env->GetStringUTFChars(mmproj, nullptr);
     mmprojPath = path;
@@ -85,16 +88,23 @@ static bool feed(const std::string &prompt, const std::vector<mtmd_bitmap *> &im
         if (mmprojPath.empty()) return false;
         auto vp = mtmd_context_params_default();
         vp.use_gpu = false;
-        { unsigned hc = std::thread::hardware_concurrency(); if (hc > 0 && hc <= 4) vp.n_threads = hc > 1 ? hc - 1 : 1; }
+        vp.warmup = false; // the warm-up pass is a full extra image encode; the first real image does the same job
+        auto t0 = std::chrono::steady_clock::now();
+        auto secs = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+        LOGI("loading the vision encoder");
         vision = mtmd_init_from_file(mmprojPath.c_str(), model, vp);
+        LOGI("vision encoder %s after %.0f s", vision ? "ready" : "FAILED", secs());
         if (!vision) return false;
     }
+    auto t1 = std::chrono::steady_clock::now();
     mtmd_input_text text{prompt.data(), prompt.size(), true, true};
     std::vector<const mtmd_bitmap *> bm(images.begin(), images.end());
     mtmd_input_chunks *chunks = mtmd_input_chunks_init();
-    bool ok = mtmd_tokenize(vision, chunks, &text, bm.data(), bm.size()) == 0
-        && (int) mtmd_helper_get_n_tokens(chunks) <= limit
+    bool ok = mtmd_tokenize(vision, chunks, &text, bm.data(), bm.size()) == 0;
+    LOGI("tokenized: %s, %d tokens", ok ? "ok" : "FAILED", ok ? (int) mtmd_helper_get_n_tokens(chunks) : 0);
+    ok = ok && (int) mtmd_helper_get_n_tokens(chunks) <= limit
         && mtmd_helper_eval_chunks(vision, ctx, chunks, 0, 0, N_CTX, true, &n_past) == 0;
+    LOGI("picture and prompt evaluated: %s in %.0f s", ok ? "ok" : "FAILED", std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count());
     mtmd_input_chunks_free(chunks);
     return ok;
 }

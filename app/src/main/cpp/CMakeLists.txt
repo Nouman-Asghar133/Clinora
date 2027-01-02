@@ -9,6 +9,13 @@ foreach(o LLAMA_BUILD_COMMON LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXA
   set(${o} OFF CACHE BOOL "" FORCE)
 endforeach()
 set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
+# x86_64 is only used by the test emulator. Without SIMD the vision encoder takes hours there.
+# CI sets CLINORA_X86_AVX2 and the model test checks that the emulator CPU has AVX2 before testing.
+if(ANDROID_ABI STREQUAL "x86_64" AND DEFINED ENV{CLINORA_X86_AVX2})
+  foreach(o GGML_SSE42 GGML_AVX GGML_AVX2 GGML_BMI2 GGML_FMA GGML_F16C)
+    set(${o} ON CACHE BOOL "" FORCE)
+  endforeach()
+endif()
 FetchContent_Declare(llama GIT_REPOSITORY https://github.com/ggml-org/llama.cpp GIT_TAG v1.2.0 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(llama)
 add_library(clinora SHARED engine.cpp)
