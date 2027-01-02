@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <thread>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -59,6 +60,9 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_clinora_app_Engine_load(JNIEnv *e
     if (!model) return JNI_FALSE;
     auto p = llama_context_default_params();
     p.n_ctx = N_CTX; p.n_batch = N_CTX;
+    // on a 4-core machine (such as the test emulator) leave one core to the system so the screen stays responsive
+    unsigned hc = std::thread::hardware_concurrency();
+    if (hc > 0 && hc <= 4) { p.n_threads = p.n_threads_batch = hc > 1 ? hc - 1 : 1; }
     ctx = llama_init_from_model(model, p);
     const char *path = env->GetStringUTFChars(mmproj, nullptr);
     mmprojPath = path;
@@ -81,6 +85,7 @@ static bool feed(const std::string &prompt, const std::vector<mtmd_bitmap *> &im
         if (mmprojPath.empty()) return false;
         auto vp = mtmd_context_params_default();
         vp.use_gpu = false;
+        { unsigned hc = std::thread::hardware_concurrency(); if (hc > 0 && hc <= 4) vp.n_threads = hc > 1 ? hc - 1 : 1; }
         vision = mtmd_init_from_file(mmprojPath.c_str(), model, vp);
         if (!vision) return false;
     }
@@ -114,6 +119,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_clinora_app_Engine_generate(
             images.push_back(mtmd_bitmap_init(x, y, px.data()));
             env->DeleteLocalRef(a);
         }
+        LOGI("generate called: %zu bytes of prompt, %d image(s)", prompt.size(), (int) images.size());
         llama_memory_clear(llama_get_memory(ctx), true);
         stopped = false;
         llama_pos n_past = 0;
