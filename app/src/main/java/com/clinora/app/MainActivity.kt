@@ -292,22 +292,25 @@ class MainActivity : ComponentActivity() {
             val docs = (if (picked.size > 1) "Attached files:\n$manifest\nAnalyze all files together as one case and give one combined answer.\n\n" else "") +
                 picked.filter { it.text.isNotEmpty() }.joinToString("\n\n") { "${it.name}:\n${it.text}" }
             val past = chat.toList()
+            if (debuggable) Log.i("ClinoraCI", "sending question: ${images.size} image(s), ${docs.length} characters of text")
             busy = true; error = null; pendingQ = q; live = ""; working = true
             job = scope.launch {
                 try {
                     val answer = withContext(native) {
-                        Assistant.answer(this@MainActivity, past, q, docs, images, { live = it }) { status = it }
+                        Assistant.answer(this@MainActivity, past, q, docs, images, { live = it }) { status = it; if (debuggable) Log.i("ClinoraCI", "step: $it") }
                     }
-                    if (answer.isEmpty()) error = "No answer. Try a shorter question."
+                    if (answer.isEmpty()) { error = "No answer. Try a shorter question."; if (debuggable) Log.w("ClinoraCI", "answer failed: empty") }
                     else {
                         chat += Turn(q, answer, images)
                         History.save(this@MainActivity, chatId, chat)
+                        if (debuggable) Log.i("ClinoraCI", "answer complete chars=${answer.length}")
                         text = ""; attached.clear()
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
                     error = "Failed: ${e.message}. Images need the mmproj file in the model folder."
+                    if (debuggable) Log.w("ClinoraCI", "answer failed: ${e.message}")
                 } finally {
                     withContext(NonCancellable + native) { Engine.releaseVision() }
                     busy = false; status = ""; pendingQ = null; live = ""; working = false
@@ -322,6 +325,7 @@ class MainActivity : ComponentActivity() {
                 val b64 = intent.getStringExtra("ci_prompt_b64")
                 if (b64 != null && (intent.getStringExtra("ci_attach") == null || attachedOnce)) {
                     ciSent = true
+                    Log.i("ClinoraCI", "autosend: the app sends the test question")
                     text = String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
                     send()
                 }
