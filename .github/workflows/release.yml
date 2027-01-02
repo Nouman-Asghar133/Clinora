@@ -108,7 +108,10 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v5
         with: { gradle-version: '9.4.1' }
-      - run: gradle :app:assembleDebug
+      - name: Build the emulator test build
+        env:
+          CLINORA_X86_AVX2: 1
+        run: gradle :app:assembleDebug
       - uses: actions/upload-artifact@v6
         with:
           name: internal-test-build-do-not-install
