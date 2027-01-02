@@ -82,10 +82,10 @@ APPDIR=/data/data/$PKG/files
 # Reading a picture on the emulator's CPU takes minutes. Done = the busy indicator (Analyzing / Writing answer / ...)
 # appeared and then went away. Polls every 30 s, keeps a screenshot every 10 minutes as evidence.
 # What the app reports about itself is more reliable than reading the screen while the model keeps the CPU busy.
-applog() { adb logcat -d -v raw -s ClinoraCI ClinoraNative; }
+applog() { adb logcat -d -v raw -s ClinoraCI ClinoraNative ClinoraLlama; }
 # $1 = polls of 30 s. Done when the app logs "answer complete". The screen is a second, weaker signal.
 wait_answer() {
-  local i=0 saw=0 idle=0 quiet=0
+  local i=0 saw=0 idle=0 quiet=0 slow=0
   for _ in $(seq "$1"); do
     i=$((i+1))
     applog > /tmp/applog.txt
@@ -97,8 +97,12 @@ wait_answer() {
       [ $idle -ge 3 ] && grep -q 'text="Download PDF' /tmp/ui.xml && return 0   # older app build without the log lines
     fi
     grep -q "^sending question" /tmp/applog.txt || quiet=$((quiet+1))
+    # a picture that is still being read 20 minutes after it started means this emulator is far too slow
+    calls=$(grep -c "^generate called.*, [1-9][0-9]* image" /tmp/applog.txt); done_=$(grep -c "^prompt processed.*([1-9][0-9]* image" /tmp/applog.txt)
+    if [ "$calls" -gt "$done_" ]; then slow=$((slow+1)); else slow=0; fi
+    if [ $slow -ge 40 ]; then echo "::error::reading the picture did not finish within 20 minutes"; grep -E "^(loading|vision|tokenized|picture)" /tmp/applog.txt | tail -6; return 1; fi
     if [ $quiet -ge 10 ] && [ $saw = 0 ]; then echo "::error::the app never started on the question (no log line and no busy indicator)"; return 1; fi
-    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; grep -E "^(step|generate|prompt|generated|answer)" /tmp/applog.txt | tail -4; snap "progress-$((i / 2))min" || true; }
+    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; grep -E "^(step|generate|prompt|generated|answer|loading|vision|tokenized|picture)" /tmp/applog.txt | tail -5; snap "progress-$((i / 2))min" || true; }
     sleep 30
   done
   return 1
@@ -134,7 +138,11 @@ install_models() {
 }
 
 model_test() {
-  echo "model-test.sh version 28 (log-based waiting, typed fallback)"
+  # the test build uses AVX2 on x86 (see CMakeLists). Without it reading a picture takes hours, so stop early and say why.
+  local flags; flags=$(adb shell "grep -m1 '^flags' /proc/cpuinfo" | tr -d '\r')
+  echo "emulator CPU flags: $(echo "$flags" | grep -oE ' (sse4_2|avx|avx2|fma|f16c|bmi2)( |$)' | tr -d '\n')"
+  echo "$flags" | grep -qw avx2 || { fail "The emulator CPU has no AVX2. The test build needs it (reading a picture would take hours without it)"; return 1; }
+  echo "model-test.sh version 29 (AVX2 check, picture watchdog)"
   install_models || { fail "Could not copy the model files into the app"; return 1; }
   # 1. connect the folder (test hook) and wait until the model is loaded
   adb logcat -c
