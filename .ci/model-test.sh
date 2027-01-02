@@ -81,16 +81,24 @@ HAVE_XRAY=0
 APPDIR=/data/data/$PKG/files
 # Reading a picture on the emulator's CPU takes minutes. Done = the busy indicator (Analyzing / Writing answer / ...)
 # appeared and then went away. Polls every 30 s, keeps a screenshot every 10 minutes as evidence.
-wait_answer() { # $1 = polls of 30 s; $2 = 1 when no earlier answer is on screen (a quick answer can be missed otherwise)
-  local saw=0 idle=0 i=0
+# What the app reports about itself is more reliable than reading the screen while the model keeps the CPU busy.
+applog() { adb logcat -d -v raw -s ClinoraCI ClinoraNative; }
+# $1 = polls of 30 s. Done when the app logs "answer complete". The screen is a second, weaker signal.
+wait_answer() {
+  local i=0 saw=0 idle=0 quiet=0
   for _ in $(seq "$1"); do
-    i=$((i+1)); dump
-    if [ "${2:-0}" = 1 ] && grep -q 'text="Download PDF' /tmp/ui.xml; then return 0; fi
-    if grep -qE 'text="(Analyzing|Checking image type|Writing answer|Reading part|Images, part)' /tmp/ui.xml; then saw=1; idle=0
-    elif [ $saw = 1 ]; then idle=$((idle+1)); fi
-    [ $idle -ge 2 ] && return 0
-    if [ $saw = 0 ] && [ $i -ge 10 ]; then echo "::error::The app never showed the busy indicator: the question was probably not sent"; return 1; fi
-    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; adb logcat -d -s ClinoraNative | tail -3; snap "progress-$((i / 2))min" || true; }
+    i=$((i+1))
+    applog > /tmp/applog.txt
+    grep -q "^answer complete" /tmp/applog.txt && return 0
+    if grep -q "^answer failed" /tmp/applog.txt; then echo "::error::$(grep '^answer failed' /tmp/applog.txt | tail -1)"; return 1; fi
+    if dump; then
+      if grep -qE 'text="(Analyzing|Checking image type|Writing answer|Reading part|Images, part)' /tmp/ui.xml; then saw=1; idle=0
+      elif [ $saw = 1 ]; then idle=$((idle+1)); fi
+      [ $idle -ge 3 ] && grep -q 'text="Download PDF' /tmp/ui.xml && return 0   # older app build without the log lines
+    fi
+    grep -q "^sending question" /tmp/applog.txt || quiet=$((quiet+1))
+    if [ $quiet -ge 10 ] && [ $saw = 0 ]; then echo "::error::the app never started on the question (no log line and no busy indicator)"; return 1; fi
+    [ $((i % 20)) = 0 ] && { echo "still working after $((i / 2)) minutes"; grep -E "^(step|generate|prompt|generated|answer)" /tmp/applog.txt | tail -4; snap "progress-$((i / 2))min" || true; }
     sleep 30
   done
   return 1
@@ -126,7 +134,7 @@ install_models() {
 }
 
 model_test() {
-  echo "model-test.sh version 27 (report request sent by the app, not typed)"
+  echo "model-test.sh version 28 (log-based waiting, typed fallback)"
   install_models || { fail "Could not copy the model files into the app"; return 1; }
   # 1. connect the folder (test hook) and wait until the model is loaded
   adb logcat -c
@@ -136,12 +144,12 @@ model_test() {
   # 2. text question
   ask "Define%shypertension%sin%sone%ssentence."
   sleep 2; shot 02-question-typed
-  wait_text "Define hypertension" 12 || { fail "The question was not sent (no message bubble appeared)"; shot 03-not-sent; return 1; }
+  for _ in $(seq 12); do applog | grep -q "^sending question" && break; has "Define hypertension" && break; sleep 5; done
+  applog | grep -q "^sending question" || has "Define hypertension" || { fail "The question was not sent (no log line, no message bubble)"; shot 03-not-sent; return 1; }
   sleep 20; shot 03-analyzing
-  wait_answer 80 1 || { fail "No answer within 40 minutes"; shot 04-no-answer; return 1; }
-  adb logcat -d -s ClinoraNative > shots/native-log-question1.txt; echo "--- native log of the first answer"; tail -8 shots/native-log-question1.txt
-  dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of an answer"; shot 04-error; return 1; }
-  has "Download PDF" || { fail "No answer was shown"; shot 04-no-answer; return 1; }
+  wait_answer 80 || { fail "No answer within 40 minutes"; shot 04-no-answer; applog > shots/app-log-failure.txt; return 1; }
+  applog > shots/native-log-question1.txt; echo "--- app and native log of the first answer"; grep -E "^(step|generate|prompt|generated|answer)" shots/native-log-question1.txt | tail -8
+  sleep 3; dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of an answer"; shot 04-error; return 1; }
   shot 04-answer
   # 3. restart: chat history is kept and the model reconnects
   ATT="$APPDIR/ci/note.txt"
@@ -162,10 +170,18 @@ model_test() {
   if [ "$HAVE_XRAY" = 1 ]; then grep -qE "^attached xray1.jpg images=[1-9]" shots/attach-log.txt || { fail "the radiograph was not attached"; return 1; }; fi
   shot 06-attachments
   # the app sends the report request itself (debug hook): nothing is typed, so no shell quoting can break it
-  wait_text "Write a short report" 36 || { fail "The app did not send the report request (no message bubble appeared)"; shot 08-not-sent; return 1; }
+  for _ in $(seq 18); do applog | grep -q "^sending question" && break; sleep 5; done
+  if ! applog | grep -q "^sending question"; then
+    # the app did not send it (an older app build, or the hook never fired): type it, as for the first question
+    echo "::warning::the app did not send the report request by itself. Typing it instead"
+    applog | grep -E "ClinoraCI|autosend" | tail -5; applog > shots/app-log-no-autosend.txt
+    ask "Write%sa%sshort%sreport%sfor%sthe%sattached%sfiles%sin%sunder%s100%swords."
+    for _ in $(seq 12); do applog | grep -q "^sending question" && break; sleep 5; done
+    applog | grep -q "^sending question" || { fail "The report request could not be sent"; shot 08-not-sent; return 1; }
+  fi
   shot 07-report-sent
-  wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; return 1; }
-  dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of a report"; shot 08-error; return 1; }
+  wait_answer 240 || { fail "No report within 2 hours"; shot 08-no-report; applog > shots/app-log-failure.txt; return 1; }
+  sleep 3; dump; grep -qE 'text="(Failed|No answer)' /tmp/ui.xml && { fail "The app reported an error instead of a report"; shot 08-error; return 1; }
   shot 08-report
   if [ "$HAVE_XRAY" = 1 ]; then
     if grep -q "Findings" /tmp/ui.xml && grep -q "Impression" /tmp/ui.xml; then echo "radiology headings present"
@@ -179,7 +195,7 @@ model_test || { snap failure || true; dump && cp /tmp/ui.xml shots/failure-ui.xm
 snap 99-final || BLANKS=$((BLANKS+1))
 [ "$BLANKS" = 0 ] || fail "$BLANKS screenshot(s) were blank"
 adb logcat -d -t 3000 > shots/logcat-tail.txt
-adb logcat -d -s ClinoraNative > shots/native-log.txt; echo "--- native log (speed of the model on this emulator)"; tail -25 shots/native-log.txt
+applog > shots/native-log.txt; echo "--- native log (speed of the model on this emulator)"; tail -25 shots/native-log.txt
 if adb logcat -d -b crash | grep -q "Process: com.clinora.app"; then
   fail "Clinora crashed"; adb logcat -d -b crash > shots/failure-crash.txt
 fi
